@@ -45,13 +45,20 @@
 ##   keeps its permission bits. Just before the rename the target is read
 ##   again; if it changed since it was read (an editor saved it), the new
 ##   content is computed again from what it holds now, so that edit is not
-##   lost.
+##   lost (an edit saved in the instant between that read and the rename
+##   still is). The temporary file gets the target's permission bits before
+##   any byte is written to it, so a private rc file's text is never
+##   readable by others, even briefly.
 ## * **Never through a file another tool owns.** An rc file that is a
-##   symlink is written through to its target, unless the target is in the
-##   Nix store or not writable (a Home Manager or dotfiles-managed
-##   ``~/.bashrc``): that is refused with the remedy, because replacing the
-##   symlink by a file would silently detach it from the configuration that
-##   produces it. A read-only rc file is refused the same way.
+##   symlink is written through to the file at the end of its chain of
+##   links (every link resolved, so no link in the chain is replaced by a
+##   file), unless a link leads into the Nix store or the file is not
+##   writable (a Home Manager or dotfiles-managed ``~/.bashrc``): that is
+##   refused with the remedy, because replacing a symlink by a file would
+##   silently detach it from the configuration that produces it. A symlink
+##   whose chain ends at nothing is refused too, rather than creating
+##   directories wherever it points. A read-only rc file is refused the same
+##   way.
 ## * **PowerShell profiles keep their encoding** (as reprobuild's generated
 ##   MSI does): ASCII stays without a byte-order mark while it stays ASCII;
 ##   UTF-8 and UTF-16 (either byte order) with a byte-order mark keep it; a
@@ -451,15 +458,18 @@ proc replaceAtomically(path, content: string; prior: string;
       if not open(f, tmp, fmWrite):
         raise newException(IOError, "cannot create " & tmp)
       try:
+        # The mode first, while the file is still empty: created from the
+        # umask, it may be readable by others, and a private rc file's text
+        # must not be, not even until the rename.
+        when not defined(windows):
+          if fileExists(path):
+            setFilePermissions(tmp, getFilePermissions(path))
+          elif mode != {}:
+            setFilePermissions(tmp, mode)
         f.write(content)
         flushToDisk(f)
       finally:
         close(f)
-      when not defined(windows):
-        if fileExists(path):
-          setFilePermissions(tmp, getFilePermissions(path))
-        elif mode != {}:
-          setFilePermissions(tmp, mode)
       let now = readOrEmpty(path)
       if now != prior and recompute != nil and attempt < 4:
         # Changed under us: start again from what it holds now.
@@ -494,24 +504,53 @@ proc writableFile(path: string): bool =
     access(path.cstring, W_OK) == 0
 
 proc rcWritePath(path: string; root = ""): string =
-  ## The file to edit for a block in ``path``: ``path``, or the target of the
-  ## symlink at ``path``. Raises ``CliRegisterError`` for a target in the
-  ## Nix store (unless ``root``, a test root, is what puts it there) or one
-  ## that is not writable.
+  ## The file to edit for a block in ``path``: ``path``, or the file at the
+  ## end of the chain of symlinks starting at ``path``. Every link of the
+  ## chain is followed, because the rename that replaces the file would
+  ## turn a link it was given into a regular file (``~/.bashrc`` linking to
+  ## a link a dotfiles manager keeps, which links to the real file). Raises
+  ## ``CliRegisterError`` for a chain with a link into the Nix store (unless
+  ## ``root``, a test root, is what puts it there), one that ends at a file
+  ## that is not writable, or one that ends at nothing.
   proc storeOwned(p: string): bool =
     if root.len > 0 and p.startsWith(root): inNixStore(root)
     else: inNixStore(p)
   if symlinkExists(path):
-    var target = expandSymlink(path)
-    if not target.isAbsolute:
-      target = parentDir(path) / target
-    target = normalizedPath(target)
+    const maxLinks = 40   # Linux's own limit on links followed (path_resolution(7))
+    var target = path
+    var links = 0
+    while symlinkExists(target):
+      inc links
+      if links > maxLinks:
+        raise newException(CliRegisterError, path & " is a chain of more " &
+          "than " & $maxLinks & " symlinks; nothing written")
+      let link = target
+      target = expandSymlink(link)
+      if not target.isAbsolute:
+        target = parentDir(link) / target
+      target = normalizedPath(target)
+      if storeOwned(target):
+        raise newException(CliRegisterError, path &
+          " is a symlink into the Nix store (" & target & "), managed by " &
+          "another tool (Home Manager, a dotfiles manager); add the block " &
+          "to that configuration instead")
+    if not fileExists(target):
+      raise newException(CliRegisterError, path & " is a symlink to " &
+        target & ", which does not exist; fix or remove the link and run " &
+        "this again")
+    # The real file, every directory link resolved too, so that the
+    # temporary file is created beside it and the rename stays in its
+    # directory.
+    try:
+      target = expandFilename(target)
+    except OSError:
+      discard
     if storeOwned(target):
       raise newException(CliRegisterError, path &
         " is a symlink into the Nix store (" & target & "), managed by " &
         "another tool (Home Manager, a dotfiles manager); add the block " &
         "to that configuration instead")
-    if fileExists(target) and not writableFile(target):
+    if not writableFile(target):
       raise newException(CliRegisterError, path &
         " is a symlink to a read-only file (" & target & "); add the " &
         "block to the file it is generated from instead")

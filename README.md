@@ -2097,8 +2097,10 @@ script for the program is never replaced or removed. A block sits between
 every other byte of the rc file is kept, and removing it deletes the file
 only when nothing else is left. Each file is replaced atomically (a
 temporary file renamed over it, re-read just before the rename so an edit
-made meanwhile is not lost). An rc file that is a symlink into the Nix store
-or to a read-only file is refused; PowerShell profiles keep their encoding
+made meanwhile is not lost). An rc file that is a symlink is written through
+to the file at the end of its chain of links, so no link is replaced by a
+file; a chain that leads into the Nix store, ends at a read-only file or ends
+at nothing is refused. PowerShell profiles keep their encoding
 (UTF-16, UTF-8 with a byte-order mark, ASCII). Per user, a shell whose
 script a package already installed system-wide gets nothing. The
 single-target operations (`cliEnsureCompletionFile`,

@@ -204,6 +204,41 @@ suite "test_cs_m8d_completion_register":
       check blockOutcome == crRefusedForeign
       check readFile(target) == "# generated\n"
 
+  test "a chain of rc symlinks is written through to its end; a dangling one is refused":
+    # ~/.bashrc -> a link a dotfiles manager keeps (relative) -> the real
+    # file: every link stays a link, and the block goes in the real file.
+    let home = fresh("symlink-chain")
+    let real = home / "dotfiles" / "bash" / "bashrc"
+    createDir(parentDir(real))
+    writeFile(real, "# managed by me\n")
+    setFilePermissions(real, {fpUserRead, fpUserWrite})
+    createDir(home / "links")
+    createSymlink("../dotfiles/bash/bashrc", home / "links" / "bashrc")
+    createSymlink(home / "links" / "bashrc", home / ".bashrc")
+    check cliRegisterCompletion(userReg(home, shells(cshBash))).only(crInstalled)
+    check symlinkExists(home / ".bashrc")
+    check symlinkExists(home / "links" / "bashrc")
+    check tag() in readFile(real)
+    when not defined(windows):
+      check getFilePermissions(real) == {fpUserRead, fpUserWrite}
+    check cliRegisterExitCode(cliUnregisterCompletion(
+      userReg(home, shells(cshBash)))) == 0
+    check readFile(real) == "# managed by me\n"
+    check symlinkExists(home / "links" / "bashrc")
+    # A link whose chain ends at nothing: refused, and nothing is created
+    # where it points.
+    let h = fresh("symlink-dangling")
+    createSymlink(h / "not-cloned" / "dotfiles" / "bashrc", h / ".bashrc")
+    let entries = cliRegisterCompletion(userReg(h, shells(cshBash)))
+    checkpoint($entries.outcomes)
+    var blockOutcome = crInstalled
+    for e in entries:
+      if e.target == ctkProfileBlock:
+        blockOutcome = e.outcome
+    check blockOutcome == crRefusedForeign
+    check not dirExists(h / "not-cloned")
+    check symlinkExists(h / ".bashrc")
+
   test "a block present twice, or never closed, is refused":
     let home = fresh("twice")
     let doubled = tag() & "\nx\n" & endTag() & "\n" & tag() & "\ny\n" &
