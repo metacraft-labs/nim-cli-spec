@@ -85,6 +85,7 @@ const clispecTests = [
   ClispecTest(source: "tests/test_cs_m6b_config_check.nim"),
   ClispecTest(source: "tests/test_cs_m6_splice_unbound.nim"),
   ClispecTest(source: "tests/test_cs_m7_completion_install_locations.nim"),
+  ClispecTest(source: "tests/test_cs_m8d_completion_register.nim"),
   ClispecTest(source: "tests/test_exported_load_from_another_module.nim",
     runsCompiler: true),
   ClispecTest(source: "tests/test_program_carries_no_source_location.nim",

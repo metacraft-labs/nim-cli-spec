@@ -92,6 +92,16 @@ library.
 - `src/clispec/completion_scripts.nim`: the Bash, Zsh, Fish and PowerShell
   scripts (`cliCompletionScript`). They stay thin: no knowledge of any
   command line, and nothing the program prints is evaluated.
+- `src/clispec/completion_install.nim`: where each shell loads an installed
+  script from, per user and system-wide (pure: no environment, no files).
+- `src/clispec/completion_register.nim`: the shared writer of those files
+  and of the rc or profile blocks that load them (`cliRegisterCompletion`,
+  `cliUnregisterCompletion`): idempotent, atomic, only its own files and
+  blocks, PowerShell profiles' encodings kept. Programs' installers
+  (`repro hooks`, `ct install`) register through it rather than carrying
+  their own. `tests/test_cs_m8d_completion_register.nim` drives it over real
+  files; the "registered" leg of `tests/e2e_cs_m5_real_shell_completion.nim`
+  checks real shells load what it wrote, and stop once it is removed.
 - `src/clispec/program.nim`: `cliProgram` / `cliProgramCode`, the generator,
   and the names and shapes it generates (`cliGeneratedNames`,
   `cliShapedTypeDecls`, `cliShapedBuilderProc`, `cliShapedVisitorProc`,

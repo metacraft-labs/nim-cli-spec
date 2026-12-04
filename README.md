@@ -2069,6 +2069,43 @@ file, so an installer and its tests compute the same paths.
 
 The module's documentation cites each shell's own documentation for these.
 
+**Registering.** `clispec/completion_register` does the writes those
+functions locate, so a program's installer needs no writer of its own:
+
+```nim
+import std/[os, tempfiles]
+import clispec
+
+# Per user, for every shell on PATH, the script `tool completion <shell>`
+# prints; `cisSystem` (with a prefix on Windows) for every user instead.
+var reg = cliCompletionRegistration("tool", cisUser)
+# This example registers into a scratch home rather than yours.
+let home = createTempDir("tool_home_", "")
+reg.env = CliInstallEnv(home: home)
+reg.systemRoot = home
+for e in cliRegisterCompletion(reg):
+  let (line, toStderr) = cliRegisterReportLine(e, "tool install")
+  (if toStderr: stderr else: stdout).writeLine(line)
+  assert not e.outcome.cliRegisterFailed
+assert cliRegisterExitCode(cliUnregisterCompletion(reg)) == 0
+removeDir(home)
+```
+
+A second run writes nothing. A file at a script path that is not clispec's
+script for the program is never replaced or removed. A block sits between
+`# >>> clispec-completion:tool >>>` and `# <<< clispec-completion:tool <<<`,
+every other byte of the rc file is kept, and removing it deletes the file
+only when nothing else is left. Each file is replaced atomically (a
+temporary file renamed over it, re-read just before the rename so an edit
+made meanwhile is not lost). An rc file that is a symlink into the Nix store
+or to a read-only file is refused; PowerShell profiles keep their encoding
+(UTF-16, UTF-8 with a byte-order mark, ASCII). Per user, a shell whose
+script a package already installed system-wide gets nothing. The
+single-target operations (`cliEnsureCompletionFile`,
+`cliEnsureProfileBlock`, `cliRemoveCompletionFile`,
+`cliRemoveProfileBlock`) and the detection (`cliDetectShells`,
+`cliPowerShellHome`, `cliBashCompletionInstalled`) are exported too.
+
 **Bash on macOS.** Terminal.app starts every shell as a login shell, and a
 login Bash reads the first of `~/.bash_profile`, `~/.bash_login` and
 `~/.profile` that exists, never `~/.bashrc`, while a shell that is

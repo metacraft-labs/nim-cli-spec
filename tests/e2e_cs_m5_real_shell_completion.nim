@@ -36,6 +36,18 @@
 ## saved as ``_shx`` in a directory of ``$fpath`` for ``compinit`` to
 ## autoload, where every completion after the first calls the function again.
 ##
+## The "registered" legs install the scripts the way a program's own
+## installer does, through ``clispec/completion_register``'s
+## ``cliRegisterCompletion`` for the scratch user (the script files and the
+## ``~/.bashrc`` and ``.zshrc`` blocks, and PowerShell's
+## ``$XDG_CONFIG_HOME/powershell/profile.ps1`` block), and start bash, zsh,
+## fish and pwsh as an interactive shell starts, reading those startup files: the cases must
+## complete with nothing loaded by hand. Zsh's ``.zshrc`` already runs
+## ``compinit`` before the block, as a user's does. Then
+## ``cliUnregisterCompletion`` removes it all, the startup files must be
+## byte for byte what they were, and a fresh shell of each kind must leave
+## the control case uncompleted.
+##
 ## Cases: a subcommand (``shx bui``), a nested one (``shx remote a``), a flag
 ## (``--jo``), an enum value after a flag (``--mode rel``), a value written
 ## ``--mode=d``, and a dynamic value that contains a space (``--note my``,
@@ -59,6 +71,7 @@ import std/[base64, os, osproc, streams, strtabs, strutils, tempfiles, times,
   unittest]
 
 import ./powershell_driver
+import clispec/[completion, completion_register]
 
 when not defined(windows):
   import std/posix
@@ -421,6 +434,32 @@ when not defined(windows):
       result.add(Outcome(label: c.typed & " <Tab> " & c.after,
         got: s.runCase(c, spaceAfterTab), expected: c.expected))
 
+  proc runRegistered(s: var Session; pathCheck, echoReady: string;
+                     startMs: int; completes: bool;
+                     spaceAfterTab = false): seq[Outcome] =
+    ## For a shell whose startup files did (or, after the removal, did not)
+    ## load the script: ``PATH`` set again and ``shx`` found, then every
+    ## case when ``completes``, else the control case alone.
+    s.settle(1500, startMs)
+    result.add(Outcome(label: "started", expected: "ready",
+      got: (if s.ready(echoReady, startMs): "ready" else: "no ready marker")))
+    s.settle(300, 10_000)
+    s.send(pathCheck & "\r")
+    let line = s.lineAfter(shxMarker, startMs)
+    let found = line == shxMarker & "FOUND"
+    result.add(Outcome(label: "shx resolves on PATH", expected: "found",
+      got: (if found: "found" else: "not found; the shell answered: " &
+        line)))
+    if not found:
+      return
+    if completes:
+      for c in completingCases:
+        result.add(Outcome(label: "registered: " & c.typed & " <Tab> " &
+          c.after, got: s.runCase(c, spaceAfterTab), expected: c.expected))
+    else:
+      result.add(Outcome(label: "removed: " & control.typed & " <Tab>",
+        got: s.runCase(control, spaceAfterTab), expected: control.expected))
+
   proc transcript(s: Session): string =
     ## The terminal output, with escape sequences made visible. Also saved
     ## under ``$CLISPEC_E2E_TRANSCRIPTS`` when that names a directory.
@@ -578,6 +617,79 @@ suite "e2e_cs_m5_real_shell_completion":
           checkpoint(s.transcript)
           s.stop()
         ranShells.add("fish")
+
+  test "registered for the user: bash, zsh, fish and pwsh load it at start-up":
+    when defined(windows):
+      skipLoud("registered", "no POSIX pseudo-terminal on Windows")
+    else:
+      let home = scratch / "home"
+      discard shellEnv()   # creates the scratch directories
+      const posixReady = "echo CLISPEC_READ''Y"
+      const pwshReady = "function prompt { 'CLISPEC_PROMPT> ' }; " &
+        "Write-Output ('CLISPEC_' + 'READY')"
+      var legs: seq[tuple[name, exe: string; shell: CliShell;
+                          args: seq[string]; pathCheck, echoReady: string;
+                          startMs: int; spaceAfterTab: bool]] = @[]
+      # pwsh reads its CurrentUserAllHosts profile,
+      # $XDG_CONFIG_HOME/powershell/profile.ps1, where the block goes.
+      for (name, shell, args, pathCheck, echoReady, startMs, space) in [
+          ("bash", cshBash, @["--noprofile", "-i"], posixPathCheck,
+            posixReady, 30_000, false),
+          ("zsh", cshZsh, @["-i"], posixPathCheck, posixReady, 30_000, false),
+          ("fish", cshFish, @["-i"], fishPathCheck, posixReady, 30_000,
+            false),
+          ("pwsh", cshPowerShell, @["-NoLogo"], pwshPathCheck, pwshReady,
+            60_000, true)]:
+        let exe = findShell([name])
+        if exe.len == 0:
+          skipLoud(name, name & " is not on PATH (registered leg)")
+        else:
+          legs.add((name, exe, shell, args, pathCheck, echoReady, startMs,
+            space))
+      # The user's own startup files, before anything is registered.
+      let zshrcBefore = "autoload -U compinit && compinit -u -D\n"
+      let bashrcBefore = "# the user's own ~/.bashrc\n"
+      writeFile(home / ".zshrc", zshrcBefore)
+      writeFile(home / ".bashrc", bashrcBefore)
+      var reg = CliCompletionRegistration(program: "shx", scope: cisUser,
+        env: CliInstallEnv(home: home, xdgDataHome: scratch / "data",
+          xdgConfigHome: scratch / "config", zdotdir: home),
+        systemRoot: scratch / "no-system-root",
+        bashCompletionInstalled: cliBashCompletionInstalled(),
+        script: proc (shell: CliShell): string =
+          let (output, code) = execCmdEx(quoteShellCommand(
+            [binDir / addFileExt("shx", ExeExt), "completion", $shell]))
+          doAssert code == 0, output
+          output)
+      for leg in legs:
+        reg.shells.add CliFoundShell(shell: leg.shell, edition: cpePwsh,
+          executable: leg.exe)
+      let entries = cliRegisterCompletion(reg)
+      for e in entries:
+        checkpoint($e.shell & " " & $e.target & " " & $e.outcome & " " &
+          e.path & " " & e.detail)
+      check cliRegisterExitCode(entries) == 0
+      for completes in [true, false]:
+        if not completes:
+          let removed = cliUnregisterCompletion(reg)
+          check cliRegisterExitCode(removed) == 0
+          check readFile(home / ".zshrc") == zshrcBefore
+          check readFile(home / ".bashrc") == bashrcBefore
+        for leg in legs:
+          let label = leg.name & (if completes: "-registered" else: "-removed")
+          var s = spawn(label, leg.exe, leg.args, shellEnv(),
+            scratch / "work")
+          try:
+            s.checkOutcomes(s.runRegistered(leg.pathCheck, leg.echoReady,
+              leg.startMs, completes, leg.spaceAfterTab))
+          finally:
+            checkpoint(s.transcript)
+            s.stop()
+          if completes:
+            ranShells.add(label)
+      check not fileExists(scratch / "config" / "powershell" / "profile.ps1")
+      removeFile(home / ".zshrc")
+      removeFile(home / ".bashrc")
 
   template tabExpansionLeg(exe: string) =
     ## TabExpansion2, the function PowerShell's Tab key calls, for every

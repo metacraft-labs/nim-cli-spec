@@ -43,6 +43,7 @@ task test, "Run the test suite":
             "test_cs_m6b_config_check",
             "test_cs_m6_splice_unbound",
             "test_cs_m7_completion_install_locations",
+            "test_cs_m8d_completion_register",
             "test_exported_load_from_another_module",
             "test_program_carries_no_source_location",
             "test_run_time_types_have_no_location_fields",
