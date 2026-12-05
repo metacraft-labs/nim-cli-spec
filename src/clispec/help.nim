@@ -182,7 +182,11 @@
 ## sets a mode other than ``exact``). A positional declared ``rest = true``
 ## has ``"rest": true`` after its ``position`` (the key is absent
 ## otherwise), one declared ``afterSeparator = true`` has
-## ``"afterSeparator": true`` there (likewise absent otherwise), and a
+## ``"afterSeparator": true`` there (likewise absent otherwise), one
+## declared ``completeAs = command`` has ``"completeAs": "command"`` after
+## those, and one declared ``completeAs = argumentsOf(<name>)`` has
+## ``"completeAs": "argumentsOf", "completeAsOf": "<name>"`` (both absent
+## otherwise), and a
 ## command declared ``shadowedByWord = true`` has ``"shadowedByWord": true``
 ## after its ``visibility`` (likewise absent otherwise). In a program that
 ## declares a command group or a ``secondary`` subcommand, every command
@@ -1026,6 +1030,15 @@ func paramJson(g: CliGrammar; p: CliGrammarParam): JsonNode =
       result["rest"] = %true
     if p.afterSeparator:
       result["afterSeparator"] = %true
+    case p.completeAs
+    of ccaValues: discard
+    of ccaCommand:
+      result["completeAs"] = %"command"
+    of ccaArgumentsOf:
+      result["completeAs"] = %"argumentsOf"
+      result["completeAsOf"] =
+        if p.completeAsOf >= 0: %g.params[p.completeAsOf].name
+        else: newJNull()
   result["declaredIn"] = %p.declaredIn
   result["dynamicCompletion"] = %p.hasCompleter
   result["completer"] = if p.hasCompleter: %p.completer else: newJNull()

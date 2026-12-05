@@ -248,6 +248,25 @@ type
     cvHidden = "hidden"
       ## Accepted, and listed nowhere.
 
+  CliCompleteAs* = enum
+    ## What the words of a ``rest`` or ``afterSeparator`` positional are,
+    ## to completion: ``pos <name> is seq[string], afterSeparator = true,
+    ## completeAs = command``.
+    ccaValues = "values"
+      ## Values of the positional itself (the default): its ``values`` or
+      ## completer, as for any parameter.
+    ccaCommand = "command"
+      ## A command line of its own: the first word is a command and the
+      ## words after it are that command's arguments (``tool exec -- git
+      ## log``). Completion hands the words back to the shell, which
+      ## completes them as it completes that command
+      ## (``clispec/completion``, "Handing a command back").
+    ccaArgumentsOf = "argumentsOf"
+      ## The arguments of the command another positional of the same
+      ## command names (``tool record <program> -- <program's arguments>``):
+      ## ``completeAs = argumentsOf(program)``. Completion hands the
+      ## named positional's word and these words back to the shell.
+
   CliTier* = enum
     ## Which help page lists a subcommand: ``subcmd "<name>", tier =
     ## secondary:``. A tier is about how often a command is used, not about
@@ -444,6 +463,14 @@ type
       ## command): the words after the ``--`` that ends the command's flags,
       ## exactly as written (a later ``--`` and words that look like flags
       ## included). No word before that ``--`` fills it.
+    completeAs*: CliCompleteAs
+      ## ``completeAs = command`` or ``completeAs = argumentsOf(<name>)`` (a
+      ## ``rest`` or ``afterSeparator`` positional): its words are another
+      ## program's command line, which completion hands back to the shell.
+      ## ``ccaValues`` when not given.
+    completeAsOf*: string
+      ## For ``argumentsOf(<name>)``: the positional of the same command
+      ## whose word is the command, as written; empty otherwise.
     alias*: string
       ## The exact spelling of the flag (``-o``, ``--output=``). Empty means
       ## the canonical ``--<name>``.

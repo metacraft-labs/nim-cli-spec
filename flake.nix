@@ -87,10 +87,15 @@
               zsh
               fish
               powershell
+              # The completion hand-back test's first bash leg calls
+              # bash-completion's _comp_command_offset; it sources the script
+              # named below, as no startup file loads it there.
+              bash-completion
             ];
-            # Every shell above is provisioned, so the real-shell test fails
-            # rather than skips when one of them cannot be found.
-            CLISPEC_E2E_REQUIRE = "bash,zsh,fish,pwsh";
+            # Every shell above is provisioned, so the real-shell tests fail
+            # rather than skip when one of them cannot be found.
+            CLISPEC_E2E_REQUIRE = "bash,zsh,fish,pwsh,bash-completion";
+            CLISPEC_E2E_BASH_COMPLETION = "${pkgs.bash-completion}/share/bash-completion/bash_completion";
             # The further compilers `just lint` runs its cross-OS check with
             # (see the Justfile); the recipe refuses to run without one.
             CLISPEC_EXTRA_NIM = "${nimFork}/bin/nim";

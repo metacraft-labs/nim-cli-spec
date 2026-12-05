@@ -27,8 +27,11 @@
 ##   accepts ``position = <int>``, ``repeated = true|false``,
 ##   ``required = true|false`` (it is required unless it says otherwise or
 ##   has a ``default``), ``rest = true|false`` (the rest of the command
-##   line, ``CliParam.rest``) and ``afterSeparator = true|false`` (the words
-##   after ``--``, ``CliParam.afterSeparator``).
+##   line, ``CliParam.rest``), ``afterSeparator = true|false`` (the words
+##   after ``--``, ``CliParam.afterSeparator``) and, on either of those,
+##   ``completeAs = command`` or ``completeAs = argumentsOf(<positional>)``
+##   (the words are another command's, which completion hands back to the
+##   shell; ``CliParam.completeAs``).
 ## * Every parameter also accepts what a program declares about its own
 ##   command line: ``help = "<text>"``, ``default = <expr>``,
 ##   ``env = ["NAME", ...]``, ``values = [a, b, c]``,
@@ -142,7 +145,11 @@
 ## ``versionWord`` without ``shadowedByWord = true``, or ``shadowedByWord``
 ## on one that answers to neither (or on ``call:``); ``rest`` on a flag, on
 ## a type that is not a ``seq``, or together with ``repeated``; ``aliases``
-## on ``call:``; ``tier`` on ``call:`` or set to anything but ``primary``
+## on ``call:``; ``completeAs`` on a positional that is neither ``rest`` nor
+## ``afterSeparator``, set to anything but ``command``, ``values`` or
+## ``argumentsOf(<name>)``, or naming in ``argumentsOf`` the parameter
+## itself or anything but a one-word positional of the same command;
+## ``tier`` on ``call:`` or set to anything but ``primary``
 ## or ``secondary``; a ``call:`` inside a ``group`` section; a group title
 ## that lists both subcommands and parameters (anywhere in the
 ## description); a ``help`` statement inside a ``group`` section; a
@@ -679,7 +686,7 @@ const
   flagOnlyParamKeys = ["short", "optionalvalue", "negatable", "counted",
     "acceptsnextword", "refusefalse", "alsosets"]
     ## The named arguments only a flag takes, normalised.
-  positionalOnlyParamKeys = ["rest", "afterseparator"]
+  positionalOnlyParamKeys = ["rest", "afterseparator", "completeas"]
     ## The named arguments only a positional takes and that a flag must not
     ## pass to an extension, normalised.
 
@@ -849,6 +856,7 @@ proc parseCliParam*[P](node: NimNode;
   var keyNode, envNode, defaultNode, perSourceNode: NimNode = nil
   var acceptsNextWordNode, refuseFalseNode, restNode: NimNode = nil
   var afterSeparatorNode, separatorNode, sourcesNode: NimNode = nil
+  var completeAsNode: NimNode = nil
   for i in 2 ..< node.len:
     let arg = node[i]
     if arg.kind != nnkExprEqExpr:
@@ -890,6 +898,23 @@ proc parseCliParam*[P](node: NimNode;
     of "refusefalse":
       result.refuseFalse = strictBoolLit(value, name, spelled)
       refuseFalseNode = arg
+    of "completeas":
+      completeAsNode = arg
+      if value.kind in {nnkIdent, nnkSym, nnkAccQuoted} and
+          cliIdentText(value).normalize == "command":
+        result.completeAs = ccaCommand
+      elif value.kind in {nnkIdent, nnkSym, nnkAccQuoted} and
+          cliIdentText(value).normalize == "values":
+        result.completeAs = ccaValues
+      elif value.kind in {nnkCall, nnkCommand} and value.len == 2 and
+          value[0].kind in {nnkIdent, nnkSym, nnkAccQuoted} and
+          cliIdentText(value[0]).normalize == "argumentsof" and
+          value[1].kind in {nnkIdent, nnkSym, nnkAccQuoted}:
+        result.completeAs = ccaArgumentsOf
+        result.completeAsOf = cliIdentText(value[1])
+      else:
+        cliParamError(name, "completeAs is `command`, `values` or " &
+          "`argumentsOf(<positional>)`, got: " & value.repr, value)
     of "alsosets":
       if value.kind != nnkBracket or value.len == 0:
         cliParamError(name, "alsoSets must be a non-empty list such as " &
@@ -1082,6 +1107,13 @@ proc parseCliParam*[P](node: NimNode;
     if csCli notin result.sources:
       cliParamError(name, "afterSeparator takes the words after -- on " &
         "the command line, but `sources` exclude cli", sourcesNode)
+  if result.completeAs != ccaValues and not result.rest and
+      not result.afterSeparator:
+    # Only the tail of a command line can be another command's: a word in
+    # the middle is followed by more of this program's own.
+    cliParamError(name, "completeAs hands the rest of the command line " &
+      "to another command, so it applies to a `rest` or `afterSeparator` " &
+      "positional", completeAsNode)
   if result.refuseFalse:
     if tc notin {tcUnknown, tcBool}:
       cliParamError(name, "refuseFalse applies to a switch (a bool), not " &
@@ -1671,6 +1703,34 @@ proc parseScopeImpl[C, P](body: NimNode; path: seq[string]; isRoot: bool;
           a.param & "', which is not a parameter of " &
           cliCommandLabel(path, isRoot),
           paramAt)
+  # ``completeAs = argumentsOf(<name>)`` names another positional of the
+  # same command, one that takes a single word: the command whose
+  # arguments the words are.
+  for i in inherited ..< result.params.len:
+    let param = result.params[i]
+    if param.completeAs != ccaArgumentsOf:
+      continue
+    let paramAt = nodeAt(cliParamLocations(cmdLocations, i).at)
+    if nimIdentNormalize(param.completeAsOf) ==
+        nimIdentNormalize(param.name):
+      error("clispec: parameter '" & param.name & "': completeAs = " &
+        "argumentsOf names the parameter itself", paramAt)
+    var found = false
+    for other in result.params:
+      if nimIdentNormalize(other.name) ==
+          nimIdentNormalize(param.completeAsOf):
+        found = true
+        if other.kind != cpkPositional or other.rest or
+            other.afterSeparator or other.repeated or
+            other.nimType.startsWith("seq["):
+          error("clispec: parameter '" & param.name & "': completeAs = " &
+            "argumentsOf(" & param.completeAsOf & "), but '" & other.name &
+            "' is not a positional that takes one word", paramAt)
+        break
+    if not found:
+      error("clispec: parameter '" & param.name & "': completeAs = " &
+        "argumentsOf(" & param.completeAsOf & "), which is not a " &
+        "positional of " & cliCommandLabel(path, isRoot), paramAt)
   if not isRoot:
     commands.add(result)
     locations.commands.add(cmdLocations)

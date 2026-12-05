@@ -54,6 +54,7 @@ task test, "Run the test suite":
             "test_cs_m6_splice_unbound",
             "test_cs_m7_completion_install_locations",
             "test_cs_m8d_completion_register",
+            "test_cs_m8d_command_hand_back",
             "test_cs_m14_r12_program_note",
             "test_exported_load_from_another_module",
             "test_program_carries_no_source_location",
@@ -62,5 +63,6 @@ task test, "Run the test suite":
     exec "nim c -r --hints:off tests/" & t & ".nim"
 
 task e2e, "Run the end-to-end tests (real shells in a pseudo-terminal)":
-  for t in ["e2e_cs_m5_real_shell_completion"]:
+  for t in ["e2e_cs_m5_real_shell_completion",
+            "e2e_cs_m8d_shell_hand_back"]:
     exec "nim c -r --hints:off tests/" & t & ".nim"

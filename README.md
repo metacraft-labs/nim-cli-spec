@@ -669,6 +669,7 @@ Generated for `Tool` (exported when written
 | `Tool.optionsTable(path = [], layout, group = "", long, styled)`                   | just the rows of that command's options table (see [Help](#help))                                                                                                                                                                                                        |
 | `Tool.printHelp(e, stream = stdout)` / `Tool.printError(e, stream = stderr)`       | print a help request or a usage error as `cliPrintHelp` / `cliPrintError` do, under the program's own colour configuration (see [Colour and width](#colour-and-width))                                                                                                   |
 | `Tool.complete(words, cursor = -1)`                                                | the completion candidates for `words[cursor]` (the last word by default)                                                                                                                                                                                                 |
+| `Tool.completeAnswer(words, cursor = -1)`                                          | the same as a `CliCompletionAnswer`: the candidates, or a command line handed back to the shell (see [Shell completion](#shell-completion))                                                                                                                              |
 | `Tool.completionScript(shell)` / `Tool.completionReply(args)`                      | a shell's completion script; the answer to a script's request                                                                                                                                                                                                            |
 | `Tool.cliGrammar` / `Tool.cliModel`                                                | the parser's tables and the model, both constants                                                                                                                                                                                                                        |
 | `Tool.canonicalArgv(argv, only = [], group = "", commandWords = true)`             | `argv` written back in canonical form, or just the parameters `only` names (see [Writing a command line back](#writing-a-command-line-back))                                                                                                                             |
@@ -2017,6 +2018,73 @@ expression of another type is a compile error naming the parameter.
 `cliCompleteFiles` and `cliCompleteDirectories` complete paths, listing a
 directory's entries sorted by value (byte order), never in the order the
 filesystem's readdir returns them.
+
+**Handing a command back.** Some words of a command line are another
+program's command line: `tool exec -- git log`, or `tool record <program>
+-- <the program's own arguments>`. Only the shell knows how that program
+completes (git with its own script, another clispec program, a program with
+no completion at all), so a `rest` or `afterSeparator` positional can say
+so: `completeAs = command` (its first word is the command) or `completeAs =
+argumentsOf(<positional>)` (its words are the arguments of the command
+another positional of the same command names). Completion inside those
+words then answers with a _hand-back_: complete the rest of the line as
+that command line. The program runs nothing; the script gives the line to
+the shell's own completion:
+
+- Bash: bash-completion's `_comp_command_offset` (`_command_offset` in
+  versions before 2.12); without bash-completion, the command's own
+  `complete -F` function when it has one, otherwise file names.
+- Zsh: `_normal`, with `words` and `CURRENT` shifted to the handed-back
+  command line.
+- Fish: `complete -C` on the handed-back command line.
+
+A command with no completion completes file names in each, as it would on
+its own. PowerShell is not handed back: the program answers it with the
+positional's own values, and with none PowerShell completes file names.
+
+```nim
+import clispec
+
+cliProgram(Runner, "runner"):
+  subcmd "exec", help = "Run a command":
+    boolFlag quiet is bool, short = 'q'
+    pos command is seq[string], afterSeparator = true, completeAs = command
+  subcmd "record", help = "Record a program":
+    pos program is string
+    pos args is seq[string], afterSeparator = true, required = false,
+      completeAs = argumentsOf(program)
+
+# In the command's words: the line from word 2 on (`git che`) is a command
+# line of its own.
+let a = Runner.completeAnswer(@["exec", "--", "git", "che"])
+assert a.handBack and a.command.len == 0 and a.resume == 2
+# `./app`, then the words from word 3 on.
+let b = Runner.completeAnswer(@["record", "./app", "--", "--v"])
+assert b.handBack and b.command == @["./app"] and b.resume == 3
+# Before `--` the program's own words complete as usual.
+assert not Runner.completeAnswer(@["exec", "-"]).handBack
+
+# Only a script that says it understands the answer gets it; any other
+# script, an older one among them, gets the candidates (here none).
+let request = @["zsh", "exec", "--", "git", "che"]
+assert Runner.completionReply(request, features = {ccfCommand}) ==
+  "\t\tcommand\t2\n"
+assert Runner.completionReply(request, features = {}) == ""
+```
+
+The scripts announce that they understand it by running the program with
+`CLISPEC_COMPLETION_FEATURES=command` (a space-separated list; unknown names
+are ignored), and `load` reads that variable. The answer is a first line of
+two tabs, `command`, a tab and the resume point (for Zsh and Fish the index
+of a word among those after the shell's name in the request; for Bash the
+byte offset in the line it passed), then the words that come first, one per
+line, unquoted. A program that answers some command lines itself (a
+launcher that routes by command word) uses `cliCompletionRequestWords`,
+`cliHandBack` and `cliCompletionAnswerText`. The help JSON marks such a
+positional `"completeAs": "command"`, or `"completeAs": "argumentsOf"` with
+`"completeAsOf"`. `completeAs` on anything but a `rest` or `afterSeparator`
+positional, or `argumentsOf` naming anything but another one-word
+positional of the same command, is a compile error.
 
 **The scripts.** `Tool.completionScript(shell)` (or
 `cliCompletionScript(shell, program)`) returns the script for `cshBash`,

@@ -68,6 +68,12 @@ type
     afterSeparator*: bool
       ## ``afterSeparator = true``: the words after ``--``
       ## (``CliParam.afterSeparator``).
+    completeAs*: CliCompleteAs
+      ## ``completeAs`` (``CliParam.completeAs``): what the words of a
+      ## ``rest`` or ``afterSeparator`` positional are to completion.
+    completeAsOf*: int
+      ## For ``completeAs = argumentsOf(<name>)``: the parameter id of the
+      ## named positional; -1 otherwise.
     negatable*: bool
     counted*: bool
     hasOptionalValue*: bool
@@ -271,6 +277,7 @@ func toGrammarParam[P](p: CliParam[P]; declaredBy: int): CliGrammarParam =
     format: p.format, alias: stripAlias(p.alias), short: p.short,
     required: p.required, repeated: p.repeated, position: p.position,
     rest: p.rest, afterSeparator: p.afterSeparator,
+    completeAs: p.completeAs, completeAsOf: -1,
     negatable: p.negatable, counted: p.counted,
     hasOptionalValue: p.optionalValue.isSet, separator: p.separator,
     help: p.help, longHelp: p.longHelp, placeholder: p.valueName,
@@ -453,6 +460,12 @@ proc cliGrammarOf*[C, P](located: CliLocatedModel[C, P]; program: string;
               nimIdentNormalize(implication.param):
             result.params[id].implies.add(result.commands[k].params[jj])
             result.params[id].impliesText.add(implication.value.code)
+            break
+      if p.completeAs == ccaArgumentsOf:
+        for jj, other in scope.params:
+          if nimIdentNormalize(other.name) ==
+              nimIdentNormalize(p.completeAsOf):
+            result.params[id].completeAsOf = result.commands[k].params[jj]
             break
       for a in p.alsoSets:
         for jj, other in scope.params:

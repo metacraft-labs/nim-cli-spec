@@ -76,7 +76,7 @@
 ##   the command reached by the subcommand words ``path`` (see
 ##   ``clispec/help``; ``helpText(path, long = true)`` is the long page
 ##   ``--help`` prints); an unknown word is a ``CliUsageError``.
-## * ``Tool.complete``, ``Tool.completionReply`` and
+## * ``Tool.complete``, ``Tool.completeAnswer``, ``Tool.completionReply`` and
 ##   ``Tool.completionScript`` are the shell completion of
 ##   ``clispec/completion`` and ``clispec/completion_scripts``.
 ## * ``Tool.cliGrammar`` is the grammar and ``Tool.cliModel`` the model, both
@@ -753,6 +753,7 @@ proc cliProgramCode*[C, P](located: CliLocatedModel[C, P];
   let modelName = exportedName("cliModel", exported)
   let completeName = exportedName("complete", exported)
   let completionReplyName = exportedName("completionReply", exported)
+  let completeAnswerName = exportedName("completeAnswer", exported)
   let completionScriptName = exportedName("completionScript", exported)
   let canonicalArgvName = exportedName("canonicalArgv", exported)
   let modelConst = genSym(nskConst, typeName & "Model")
@@ -864,13 +865,26 @@ proc cliProgramCode*[C, P](located: CliLocatedModel[C, P];
       cliComplete(`gc`, `completersName`(), words, at,
         cliWithValueCheck(options, `valueCheck`))
 
+    proc `completeAnswerName`(t: typedesc[`T`]; words: openArray[string];
+                              cursor = -1; options = CliOptions()):
+        CliCompletionAnswer =
+      ## The completion answer for ``words[cursor]`` (``cliCompleteAnswer``):
+      ## the candidates, or the command line handed back to the shell
+      ## inside a ``completeAs`` positional.
+      let at = if cursor < 0: max(0, words.len - 1) else: cursor
+      cliCompleteAnswer(`gc`, `completersName`(), words, at,
+        cliWithValueCheck(options, `valueCheck`))
+
     proc `completionReplyName`(t: typedesc[`T`]; args: openArray[string];
-                               options = CliOptions()): string =
+                               options = CliOptions();
+                               features = cliCompletionFeaturesFromEnv()):
+        string =
       ## The answer to ``<program> __complete <args...>`` (``args`` starts
       ## with the shell's name), which ``load`` also gives through
-      ## ``CliCompletionRequest``.
+      ## ``CliCompletionRequest``, for a script that understands
+      ## ``features`` (by default, what the running script announced).
       cliCompletionReply(`gc`, `completersName`(), args,
-        cliWithValueCheck(options, `valueCheck`))
+        cliWithValueCheck(options, `valueCheck`), features)
 
     proc `completionScriptName`(t: typedesc[`T`]; shell: CliShell;
                                 program = `prog`; command = "";

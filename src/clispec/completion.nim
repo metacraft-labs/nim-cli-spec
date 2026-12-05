@@ -48,7 +48,8 @@
 ##   but its own values (its ``values`` or completer; none when it has
 ##   neither), no flag and no subcommand. The same holds after ``--`` in a
 ##   command that declares an ``afterSeparator`` positional, which no word
-##   before ``--`` fills.
+##   before ``--`` fills. When that positional is declared ``completeAs``,
+##   its words are handed back to the shell (see "Handing a command back").
 ##
 ## A flag's or a positional's values are its closed value set (``values``,
 ## or every value of an enum type), else what its ``complete`` completer
@@ -121,6 +122,52 @@
 ## be older than the program it calls. Within these shell names the
 ## arguments and the answer only change compatibly.
 ##
+## Handing a command back
+## ======================
+##
+## A positional declared ``completeAs = command`` or ``completeAs =
+## argumentsOf(<positional>)`` (a ``rest`` or ``afterSeparator`` one) holds
+## another program's command line: ``tool exec -- git che`` or ``tool
+## record ./app -- --verb``. Its words are best completed by whatever the
+## shell completes that command with, which the program cannot know, so
+## the engine answers there with a *hand-back* (``cliCompleteAnswer``,
+## ``CliCompletionAnswer``): complete the rest of the line as the command
+## line made of ``command`` (empty for ``command``, the named positional's
+## word for ``argumentsOf``) followed by the words from index ``resume``
+## on. ``argumentsOf`` hands nothing back until the named positional has
+## its word. The candidates the answer also carries are the positional's
+## own values, as before.
+##
+## A script announces that it understands this answer by setting
+## ``CLISPEC_COMPLETION_FEATURES`` to a space-separated list holding
+## ``command`` for the one run of the program (``cliCompletionFeaturesEnv``,
+## ``CliCompletionFeature``; unknown names are ignored). Only then is the
+## hand-back written; every other script, an older one included, gets the
+## candidates, so it never shows the hand-back as a candidate. A program
+## that forwards ``__complete`` to another executable passes the variable
+## on with its environment. The answer is:
+##
+## .. code-block::
+##   <TAB><TAB>command<TAB><resume>
+##   <word>
+##   ...
+##
+## a first line that no line of candidates can start with (two tabs), then
+## each word of ``command``, unquoted, one per line. ``<resume>`` is, for
+## ``zsh`` and ``fish``, the index of the first word of the line that
+## follows them, among the words after ``<shell>`` in the request (0 for
+## the first word after the program name); for ``bash``, the byte offset in
+## the command line the request carries at which that word starts. A word
+## of ``command`` that is empty or holds a line break or a tab cannot be
+## written, and the candidates are answered instead. PowerShell's script
+## announces nothing (``clispec/completion_scripts`` says what each shell's
+## script does with the answer).
+##
+## A program that answers completion for some command lines itself builds
+## a hand-back with ``cliHandBack`` and writes it with
+## ``cliCompletionAnswerText``, reading the request's words with
+## ``cliCompletionRequestWords``.
+##
 ## A generated program answers the request from ``load``
 ## (``clispec/program``), which raises ``CliCompletionRequest``, a
 ## ``CliHelpRequest`` whose ``text`` is the answer: a program that prints a
@@ -130,7 +177,7 @@
 ## forwards ``__complete ...`` unchanged to the executable that holds the
 ## description.
 
-import std/[base64, options, strutils]
+import std/[base64, options, os, strutils]
 
 import ./[model, grammar, errors, parser, completers]
 
@@ -165,6 +212,66 @@ type
     ## standard output; the program then exits 0.
     shell*: string
       ## The shell named in the request.
+
+  CliCompletionFeature* = enum
+    ## What a completion script understands beyond candidates, which it
+    ## announces in ``CLISPEC_COMPLETION_FEATURES`` (``cliCompletionFeaturesEnv``).
+    ccfCommand = "command"
+      ## The command hand-back answer (see "Handing a command back").
+
+  CliCompletionAnswer* = object
+    ## What the engine answers for the word under the cursor: candidates,
+    ## or a command line handed back to the shell.
+    candidates*: seq[CliCompletion]
+      ## The candidates. For a hand-back, what a script that cannot hand
+      ## back is answered instead (the positional's own values, as
+      ## ``cliComplete`` returns them).
+    handBack*: bool
+      ## Complete the rest of the line as the command line ``command``
+      ## followed by the words from ``resume`` on.
+    command*: seq[string]
+      ## The words that come first in the handed-back command line, unquoted
+      ## (the command itself, for ``argumentsOf``); empty when the word at
+      ## ``resume`` is the command.
+    resume*: int
+      ## The index, in the words without the program name, of the first
+      ## word of the line that belongs to the handed-back command line; at
+      ## most the cursor's index.
+
+const cliCompletionFeaturesEnv* = "CLISPEC_COMPLETION_FEATURES"
+  ## The environment variable a completion script sets, for the one run of
+  ## the program, to the space-separated names of the
+  ## ``CliCompletionFeature`` values it understands. A script that sets
+  ## nothing understands candidates only.
+
+func cliParseCompletionFeatures*(text: string): set[CliCompletionFeature] =
+  ## The features named in ``text`` (space-separated); unknown names are
+  ## ignored, so a newer script never confuses an older program.
+  for name in text.splitWhitespace():
+    for f in CliCompletionFeature:
+      if name == $f:
+        result.incl(f)
+
+proc cliCompletionFeaturesFromEnv*(): set[CliCompletionFeature] {.
+    raises: [].} =
+  ## The features the script that runs this process announced
+  ## (``cliCompletionFeaturesEnv``).
+  try:
+    cliParseCompletionFeatures(getEnv(cliCompletionFeaturesEnv))
+  except CatchableError:
+    {}
+
+func cliHandBack*(command: openArray[string]; resume: int;
+                  fallback: openArray[CliCompletion] = []):
+    CliCompletionAnswer =
+  ## A hand-back answer: complete the rest of the line as the command line
+  ## ``command`` followed by the words from index ``resume`` on (the words
+  ## without the program name). ``fallback`` is what a script that cannot
+  ## hand back is answered instead. For a program that answers completion
+  ## for some words itself, with ``cliCompletionRequestWords`` and
+  ## ``cliCompletionAnswerText``.
+  CliCompletionAnswer(candidates: @fallback, handBack: true,
+    command: @command, resume: resume)
 
 func cliCompletionEntry*(options: CliOptions): string =
   ## The word that asks for completion under ``options``.
@@ -216,6 +323,12 @@ type
     rest: int
       ## The ``rest`` positional that has taken the words from some point
       ## on (every word after it is its), or -1.
+    restFrom: int
+      ## The index of the first word ``rest`` took (the word after ``--``
+      ## for an ``afterSeparator`` positional), when ``rest >= 0``.
+    filled: seq[tuple[id: int, word: string]]
+      ## The positionals the bare words filled, with the word each took
+      ## (each element of a list positional separately).
 
 proc descend(g: CliGrammar; w: var Walk) =
   while g.commands[w.node].children.len == 0 and
@@ -301,12 +414,30 @@ func restStarts(g: CliGrammar; w: Walk): int =
   let r = cliRestParam(g, w.node)
   if r.id >= 0 and w.positionals >= r.index: r.id else: -1
 
+func positionalSlot(g: CliGrammar; w: Walk): int =
+  ## The positional the next bare word fills, or -1.
+  var target = w.node
+  if g.commands[target].children.len > 0:
+    target = g.commands[target].callChild
+    if target < 0:
+      return -1
+  # Before ``--``, a word never fills the ``afterSeparator`` positional.
+  let slots = cliWordPositionals(g, target)
+  var placed = if target == w.node: w.positionals else: 0
+  for id in slots:
+    if g.params[id].repeated or g.params[id].isList:
+      return id
+    if placed == 0:
+      return id
+    dec placed
+  -1
+
 proc walk(g: CliGrammar; words: openArray[string];
           options: CliOptions): Walk =
   result = Walk(pendingValue: -1, optionalNext: -1, attachedNext: -1,
     rest: -1)
   descend(g, result)
-  for word in words:
+  for index, word in words:
     if result.rest >= 0:
       continue
     if result.pendingValue >= 0:
@@ -323,6 +454,7 @@ proc walk(g: CliGrammar; words: openArray[string];
         continue
     result.rest = restStarts(g, result)
     if result.rest >= 0:
+      result.restFrom = index
       continue
     if cliIsLoneDash(g, word):
       # ``loneDashesAreFlags``: an unknown flag to the parser, which neither
@@ -339,6 +471,7 @@ proc walk(g: CliGrammar; words: openArray[string];
         enter(g, result, g.commands[result.node].callChild)
       if g.commands[result.node].children.len == 0:
         result.rest = cliAfterSeparatorParam(g, result.node)
+        result.restFrom = index + 1
       continue
     if result.terminated or word.len < 2 or word[0] != '-':
       let cmd = g.commands[result.node]
@@ -356,7 +489,11 @@ proc walk(g: CliGrammar; words: openArray[string];
           enter(g, result, cmd.callChild)
           result.rest = restStarts(g, result)
           if result.rest >= 0:
+            result.restFrom = index
             continue
+      let slot = positionalSlot(g, result)
+      if slot >= 0:
+        result.filled.add((slot, word))
       inc result.positionals
       continue
     walkFlag(g, result, word)
@@ -463,35 +600,14 @@ proc attachedValueCandidates(g: CliGrammar;
         result.addCandidate(glue & c.value, c.description)
       return
 
-func positionalSlot(g: CliGrammar; w: Walk): int =
-  ## The positional the next bare word fills, or -1.
-  var target = w.node
-  if g.commands[target].children.len > 0:
-    target = g.commands[target].callChild
-    if target < 0:
-      return -1
-  # Before ``--``, a word never fills the ``afterSeparator`` positional.
-  let slots = cliWordPositionals(g, target)
-  var placed = if target == w.node: w.positionals else: 0
-  for id in slots:
-    if g.params[id].repeated or g.params[id].isList:
-      return id
-    if placed == 0:
-      return id
-    dec placed
-  -1
-
-proc cliComplete*(g: CliGrammar; completers: openArray[CliCompleter];
-                  words: openArray[string]; cursor: int;
-                  options = CliOptions()): seq[CliCompletion] {.raises: [].} =
-  ## The candidates for ``words[cursor]`` (an empty word when ``cursor ==
-  ## words.len``), given the words before it. ``words`` excludes the
-  ## program name. ``completers[id]`` is parameter ``id``'s completer (nil,
-  ## or past the end, when it has none). See the module documentation.
-  let at = max(0, min(cursor, words.len))
+proc completeCandidates(g: CliGrammar; completers: openArray[CliCompleter];
+                        words: openArray[string]; at: int;
+                        options: CliOptions; w: Walk): seq[CliCompletion] {.
+    raises: [].} =
+  ## The candidates for ``words[at]``, ``w`` being the walk of the words
+  ## before it.
   let before = words[0 ..< at]
   let typed = if at < words.len: words[at] else: ""
-  let w = walk(g, before, options)
   let rest = if w.rest >= 0: w.rest else: restStarts(g, w)
   if rest >= 0 and w.pendingValue < 0 and w.attachedNext == -1 and
       w.optionalNext < 0:
@@ -540,6 +656,54 @@ proc cliComplete*(g: CliGrammar; completers: openArray[CliCompleter];
         switchValues = false):
       result.addCandidate(c.value, c.description)
 
+proc cliCompleteAnswer*(g: CliGrammar; completers: openArray[CliCompleter];
+                        words: openArray[string]; cursor: int;
+                        options = CliOptions()): CliCompletionAnswer {.
+    raises: [].} =
+  ## The answer for ``words[cursor]`` (an empty word when ``cursor ==
+  ## words.len``), given the words before it: the candidates, or, inside a
+  ## ``completeAs`` positional, a command line handed back to the shell.
+  ## ``words`` excludes the program name. ``completers[id]`` is parameter
+  ## ``id``'s completer (nil, or past the end, when it has none). See the
+  ## module documentation.
+  let at = max(0, min(cursor, words.len))
+  let w = walk(g, words[0 ..< at], options)
+  result.candidates = completeCandidates(g, completers, words, at, options, w)
+  let rest = if w.rest >= 0: w.rest else: restStarts(g, w)
+  if rest < 0 or w.pendingValue >= 0 or w.attachedNext != -1 or
+      w.optionalNext >= 0:
+    return
+  let restFrom = if w.rest >= 0: w.restFrom else: at
+  let p = g.params[rest]
+  case p.completeAs
+  of ccaValues:
+    discard
+  of ccaCommand:
+    result.handBack = true
+    result.resume = restFrom
+  of ccaArgumentsOf:
+    # The command is the word the named positional took; before it has
+    # one there is nothing to hand back to.
+    for (id, word) in w.filled:
+      if id == p.completeAsOf:
+        result.handBack = true
+        result.command = @[word]
+        result.resume = restFrom
+        break
+
+proc cliComplete*(g: CliGrammar; completers: openArray[CliCompleter];
+                  words: openArray[string]; cursor: int;
+                  options = CliOptions()): seq[CliCompletion] {.raises: [].} =
+  ## The candidates for ``words[cursor]`` (an empty word when ``cursor ==
+  ## words.len``), given the words before it. ``words`` excludes the
+  ## program name. ``completers[id]`` is parameter ``id``'s completer (nil,
+  ## or past the end, when it has none). Inside a ``completeAs`` positional
+  ## these are its own values, what a script that cannot hand a command
+  ## back is answered (``cliCompleteAnswer``). See the module documentation.
+  let at = max(0, min(cursor, words.len))
+  completeCandidates(g, completers, words, at, options,
+    walk(g, words[0 ..< at], options))
+
 # ---------------------------------------------------------------------------
 # Reading a bash command line.
 # ---------------------------------------------------------------------------
@@ -557,6 +721,9 @@ type
       ## and including that byte.
     openQuote*: int
       ## The index in ``raw`` of the quote the word is still inside, or -1.
+    starts*: seq[int]
+      ## For each of ``words``, the byte offset in the line where it starts
+      ## (the line's length for an empty last word).
 
 func cliReadShellLine*(line: string): ShellLine =
   ## Splits ``line`` into words with POSIX shell quoting (single quotes,
@@ -568,6 +735,8 @@ func cliReadShellLine*(line: string): ShellLine =
   ## are not performed, and ``$'...'`` is read as ``$`` followed by a
   ## single-quoted string.
   var words: seq[string] = @[]
+  var starts: seq[int] = @[]
+  var wordStart = 0
   var cur = ""
   var raw = ""
   var rawLens: seq[int] = @[]
@@ -578,6 +747,7 @@ func cliReadShellLine*(line: string): ShellLine =
   proc finish() =
     if inWord:
       words.add(cur)
+      starts.add(wordStart)
     cur = ""
     raw = ""
     rawLens = @[]
@@ -628,11 +798,13 @@ func cliReadShellLine*(line: string): ShellLine =
     of ';', '|', '&', '(', ')':
       finish()
       words = @[]
+      starts = @[]
     of '<', '>':
       finish()
     of '\'', '"':
       quote = ch
       openAt = raw.len
+      if not inWord: wordStart = i
       inWord = true
       raw.add(ch)
       rawLens.add(cur.len)
@@ -646,6 +818,7 @@ func cliReadShellLine*(line: string): ShellLine =
           rawLens.add(cur.len)
         i += 2
         continue
+      if not inWord: wordStart = i
       inWord = true
       raw.add(ch)
       rawLens.add(cur.len)
@@ -655,13 +828,16 @@ func cliReadShellLine*(line: string): ShellLine =
         rawLens.add(cur.len)
         inc i
     else:
+      if not inWord: wordStart = i
       inWord = true
       cur.add(ch)
       raw.add(ch)
       rawLens.add(cur.len)
     inc i
   words.add(cur)
-  ShellLine(words: words, raw: raw, rawUnquoted: rawLens, openQuote: openAt)
+  starts.add(if inWord: wordStart else: line.len)
+  ShellLine(words: words, raw: raw, rawUnquoted: rawLens, openQuote: openAt,
+    starts: starts)
 
 const bashSpecial = {' ', '\t', '\n', '\'', '"', '\\', '$', '`', '|', '&',
   ';', '<', '>', '(', ')', '*', '?', '[', ']', '!', '{', '}'}
@@ -767,50 +943,133 @@ func oneLine(s: string): string =
 func lineSafe(s: string): bool =
   '\n' notin s and '\r' notin s and '\t' notin s
 
-proc cliCompletionReply*(g: CliGrammar; completers: openArray[CliCompleter];
-                         args: openArray[string];
-                         options = CliOptions()): string {.raises: [].} =
-  ## The answer to ``<program> __complete <args...>`` (``args`` starts with
-  ## the shell's name), as the module documentation describes it. An unknown
-  ## shell or a malformed request gets an empty answer.
-  if args.len < 1:
-    return ""
-  var shell: CliShell
-  if not cliParseShell(args[0], shell):
-    return ""
-  var lines: seq[string] = @[]
-  case shell
+type
+  CompletionRequest = object
+    ## A completion request, decoded.
+    ok: bool
+    shell: CliShell
+    words: seq[string]
+      ## The words without the program name, the last one under the cursor.
+    line: ShellLine
+      ## Bash: the command line as read.
+    wordbreaks: string
+      ## Bash: ``$COMP_WORDBREAKS``.
+
+proc decodeRequest(args: openArray[string]): CompletionRequest {.
+    raises: [].} =
+  ## ``args`` (the words after the completion entry word, the shell's name
+  ## first) decoded; ``ok`` is false for an unknown shell or a malformed
+  ## request.
+  if args.len < 1 or not cliParseShell(args[0], result.shell):
+    return
+  case result.shell
   of cshBash:
     if args.len < 3:
+      return
+    result.wordbreaks = args[1]
+    result.line = cliReadShellLine(args[2])
+    result.words = result.line.words[1 .. ^1]
+  of cshZsh, cshFish:
+    result.words = args[1 .. ^1]
+  of cshPowerShell:
+    for a in args[1 .. ^1]:
+      if not a.startsWith(":"):
+        return
+      try:
+        result.words.add(decode(a[1 .. ^1]))
+      except ValueError:
+        return
+  result.ok = true
+
+proc cliCompletionRequestWords*(args: openArray[string]):
+    tuple[ok: bool, words: seq[string]] {.raises: [].} =
+  ## The words of the command line a completion request carries
+  ## (``args`` are the words after the completion entry word, the shell's
+  ## name first), without the program name and unquoted; the last one is
+  ## the word under the cursor, possibly empty. ``ok`` is false for an
+  ## unknown shell or a malformed request. For a program that answers some
+  ## completion requests itself (``cliCompletionAnswerText``).
+  let r = decodeRequest(args)
+  (r.ok, r.words)
+
+const cliCompletionHandBackMark* = "\t\tcommand\t"
+  ## How the first line of a hand-back answer starts: two tabs, the word
+  ## ``command`` and a tab. No line of candidates starts with two tabs.
+
+func handBackText(r: CompletionRequest; answer: CliCompletionAnswer): string =
+  ## The hand-back answer for ``r``, or empty when it cannot be written:
+  ## a word of ``command`` that is empty or holds a line break or a tab, or
+  ## a ``resume`` outside the words.
+  if answer.resume < 0 or answer.resume > max(0, r.words.high) or
+      r.shell == cshPowerShell:
+    return ""
+  for word in answer.command:
+    if word.len == 0 or not lineSafe(word):
       return ""
-    let line = cliReadShellLine(args[2])
-    let words = line.words[1 .. ^1]
+  # Bash's script finds the word in ``COMP_WORDS`` by where it starts in
+  # the line it passed; the others count words.
+  let at = if r.shell == cshBash:
+             (if answer.resume + 1 < r.line.starts.len:
+                r.line.starts[answer.resume + 1]
+              else: return "")
+           else: answer.resume
+  result = cliCompletionHandBackMark & $at & "\n"
+  for word in answer.command:
+    result.add(word & "\n")
+
+proc cliCompletionAnswerText*(args: openArray[string];
+                              answer: CliCompletionAnswer;
+                              features: set[CliCompletionFeature] = {}):
+    string {.raises: [].} =
+  ## ``answer`` written as the reply to the completion request ``args``
+  ## (the words after the completion entry word, the shell's name first),
+  ## for a script that understands ``features``: a hand-back when
+  ## ``answer`` is one and the script understands it (``ccfCommand``), else
+  ## the candidates. An unknown shell or a malformed request gets an empty
+  ## reply. See the module documentation.
+  let r = decodeRequest(args)
+  if not r.ok:
+    return ""
+  if answer.handBack and ccfCommand in features:
+    let text = handBackText(r, answer)
+    if text.len > 0:
+      return text
+  var lines: seq[string] = @[]
+  case r.shell
+  of cshBash:
     var values: seq[CliCompletion] = @[]
-    for c in cliComplete(g, completers, words, words.high, options):
+    for c in answer.candidates:
       if lineSafe(c.value):
         values.add(c)
-    lines = bashReplacements(line, args[1], values)
+    lines = bashReplacements(r.line, r.wordbreaks, values)
   of cshZsh, cshFish:
-    let words = args[1 .. ^1]
-    for c in cliComplete(g, completers, words, max(0, words.high), options):
+    for c in answer.candidates:
       if lineSafe(c.value):
         lines.add(if c.description.len > 0: c.value & "\t" &
           oneLine(c.description) else: c.value)
   of cshPowerShell:
-    var words: seq[string] = @[]
-    for a in args[1 .. ^1]:
-      if not a.startsWith(":"):
-        return ""
-      try:
-        words.add(decode(a[1 .. ^1]))
-      except ValueError:
-        return ""
-    for c in cliComplete(g, completers, words, max(0, words.high), options):
+    for c in answer.candidates:
       if lineSafe(c.value):
         let tip = if c.description.len > 0: oneLine(c.description)
                   else: c.value
         lines.add(powerShellQuote(c.value) & "\t" & c.value & "\t" & tip)
   if lines.len == 0: "" else: lines.join("\n") & "\n"
+
+proc cliCompletionReply*(g: CliGrammar; completers: openArray[CliCompleter];
+                         args: openArray[string];
+                         options = CliOptions();
+                         features: set[CliCompletionFeature] = {}): string {.
+    raises: [].} =
+  ## The answer to ``<program> __complete <args...>`` (``args`` starts with
+  ## the shell's name), as the module documentation describes it, for a
+  ## script that understands ``features`` (``cliCompletionFeaturesFromEnv``
+  ## in the program the script runs). An unknown shell or a malformed
+  ## request gets an empty answer.
+  let r = decodeRequest(args)
+  if not r.ok:
+    return ""
+  cliCompletionAnswerText(args, cliCompleteAnswer(g, completers, r.words,
+    max(0, r.words.high), options), features)
 
 proc cliCompletionCheck*(g: CliGrammar; completers: openArray[CliCompleter];
                          argv: openArray[string]; options = CliOptions()) {.
@@ -821,6 +1080,7 @@ proc cliCompletionCheck*(g: CliGrammar; completers: openArray[CliCompleter];
   if not cliIsCompletionRequest(argv, options):
     return
   var text = ""
-  text = cliCompletionReply(g, completers, argv[1 .. ^1], options)
+  text = cliCompletionReply(g, completers, argv[1 .. ^1], options,
+    cliCompletionFeaturesFromEnv())
   raise (ref CliCompletionRequest)(msg: "completion requested",
     shell: (if argv.len > 1: argv[1] else: ""), text: text)

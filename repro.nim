@@ -97,6 +97,7 @@ const clispecTests = [
   ClispecTest(source: "tests/test_cs_m6_splice_unbound.nim"),
   ClispecTest(source: "tests/test_cs_m7_completion_install_locations.nim"),
   ClispecTest(source: "tests/test_cs_m8d_completion_register.nim"),
+  ClispecTest(source: "tests/test_cs_m8d_command_hand_back.nim"),
   ClispecTest(source: "tests/test_cs_m14_r12_program_note.nim",
     runsCompiler: true),
   ClispecTest(source: "tests/test_exported_load_from_another_module.nim",
@@ -106,6 +107,8 @@ const clispecTests = [
   ClispecTest(source: "tests/test_run_time_types_have_no_location_fields.nim"),
   ClispecTest(source: "tests/test_suite_lists_agree.nim"),
   ClispecTest(source: "tests/e2e_cs_m5_real_shell_completion.nim",
+    runsCompiler: true, realShells: true),
+  ClispecTest(source: "tests/e2e_cs_m8d_shell_hand_back.nim",
     runsCompiler: true, realShells: true),
 ]
 
