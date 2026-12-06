@@ -12,7 +12,7 @@
 ## load what was written is ``e2e_cs_m5_real_shell_completion``'s
 ## "registered" legs, which run real bash, zsh and fish.
 
-import std/[os, strutils, tempfiles, times, unittest]
+import std/[os, osproc, strutils, tempfiles, times, unittest]
 
 import clispec
 
@@ -20,11 +20,29 @@ const program = "shx"
 
 var scratch = ""
 
+proc removeTree(path: string) =
+  ## ``removeDir``, made safe when ``path`` holds a directory symlink (the
+  ## escape test's). ``os.removeDir`` recurses into a ``pcLinkToDir`` entry
+  ## through ``removeFile``, which cannot delete a reparse point on
+  ## Windows ("Access is denied") and, called on the link itself instead,
+  ## silently deletes the files behind it; unlink it without recursing
+  ## (plain ``rmdir``, no ``/s``) instead.
+  when defined(windows):
+    if dirExists(path):
+      for kind, p in walkDir(path):
+        case kind
+        of pcDir: removeTree(p)
+        of pcLinkToDir: discard execCmd("cmd /c rmdir \"" & p & "\"")
+        of pcFile, pcLinkToFile: removeFile(p)
+    removeDir(path)
+  else:
+    removeDir(path)
+
 proc fresh(name: string): string =
   ## An empty directory for one case.
   result = scratch / name
   if dirExists(result):
-    removeDir(result)
+    removeTree(result)
   createDir(result)
 
 proc envAt(home: string): CliInstallEnv =
@@ -55,6 +73,11 @@ proc only(entries: seq[CliRegisterEntry]; outcome: CliRegisterOutcome): bool =
 
 proc tag(): string = "# >>> clispec-completion:" & program & " >>>"
 proc endTag(): string = "# <<< clispec-completion:" & program & " <<<"
+
+proc dropDrive(path: string): string =
+  ## ``path`` without a leading drive letter, as ``completion_register``'s
+  ## own ``rooted`` drops one before joining under a test root.
+  if path.len >= 2 and path[1] == ':': path[2 .. ^1] else: path
 
 suite "test_cs_m8d_completion_register":
 
@@ -109,19 +132,23 @@ suite "test_cs_m8d_completion_register":
     writeFile(home / ".bashrc", before)
     writeFile(home / ".zshrc", zshBefore)
     setFilePermissions(home / ".bashrc", {fpUserRead, fpUserWrite})
+    # What the platform actually reports back right after setting it: on
+    # Windows, where os' permission bits are emulated from the read-only
+    # attribute alone, that is every bit, not just user read/write.
+    let bashrcPerms = getFilePermissions(home / ".bashrc")
     check cliRegisterCompletion(userReg(home)).only(crInstalled)
     let bashrc = readFile(home / ".bashrc")
     check bashrc.startsWith(before & tag() & "\n")
     # A CRLF file gets CRLF lines; an unterminated last line is ended first.
     let zshrc = readFile(home / ".zshrc")
     check zshrc.startsWith(zshBefore & "\r\n" & tag() & "\r\n")
-    check getFilePermissions(home / ".bashrc") == {fpUserRead, fpUserWrite}
+    check getFilePermissions(home / ".bashrc") == bashrcPerms
     let removed = cliUnregisterCompletion(userReg(home))
     checkpoint($removed.outcomes)
     check cliRegisterExitCode(removed) == 0
     check readFile(home / ".bashrc") == before
     check readFile(home / ".zshrc") == zshBefore & "\r\n"
-    check getFilePermissions(home / ".bashrc") == {fpUserRead, fpUserWrite}
+    check getFilePermissions(home / ".bashrc") == bashrcPerms
     for shell in [cshBash, cshZsh, cshFish, cshPowerShell]:
       check not fileExists(cliUserCompletionTargets(shell, program,
         envAt(home))[0].path)
@@ -295,6 +322,22 @@ suite "test_cs_m8d_completion_register":
       check cliRegisterExitCode(entries) == 1
       check readFile(profile) == bytes
 
+  test "a pre-existing UTF-8-BOM, CRLF profile keeps both, byte for byte":
+    let home = fresh("utf8-bom-crlf")
+    let profile = home / ".config" / "powershell" / "profile.ps1"
+    createDir(parentDir(profile))
+    let before = "\xEF\xBB\xBF" & "Set-Alias g git\r\n" & "# caf\xC3\xA9\r\n"
+    writeFile(profile, before)
+    let reg = userReg(home, shells(cshPowerShell))
+    check cliRegisterCompletion(reg).only(crInstalled)
+    let written = readFile(profile)
+    check written.startsWith(before)
+    check written.startsWith("\xEF\xBB\xBF")
+    check tag() & "\r\n" in written and endTag() & "\r\n" in written
+    check cliRegisterCompletion(reg).only(crUnchanged)
+    discard cliUnregisterCompletion(reg)
+    check readFile(profile) == before
+
   test "a shell registered system-wide gets nothing per user":
     let home = fresh("registered-once")
     var reg = userReg(home, shells(cshBash, cshFish))
@@ -359,8 +402,8 @@ suite "test_cs_m8d_completion_register":
     check fileExists(root / "etc/fish/completions" / (program & ".fish"))
     check fileExists(root / "usr/local/share" / program / "completions" /
       (program & ".ps1"))
-    let allUsers = root / pwshDir.strip(trailing = false, chars = {'/'}) /
-      "profile.ps1"
+    let allUsers = root / dropDrive(pwshDir).strip(trailing = false,
+      chars = {'/', '\\'}) / "profile.ps1"
     check tag() in readFile(allUsers)
     check cliRegisterCompletion(reg).only(crUnchanged)
     let removed = cliUnregisterCompletion(reg)
@@ -394,4 +437,4 @@ suite "test_cs_m8d_completion_register":
     check cliRegisterReportLine(refused, "shx install").toStderr
 
   test "clean up":
-    removeDir(scratch)
+    removeTree(scratch)
