@@ -402,8 +402,14 @@ suite "test_cs_m8d_completion_register":
     check fileExists(root / "etc/fish/completions" / (program & ".fish"))
     check fileExists(root / "usr/local/share" / program / "completions" /
       (program & ".ps1"))
-    let allUsers = root / dropDrive(pwshDir).strip(trailing = false,
-      chars = {'/', '\\'}) / "profile.ps1"
+    # The writer takes $PSHOME from the executable's real path
+    # (``cliPowerShellHome`` resolves symlinks, as pwsh does for its own
+    # $PSHOME), so the expected profile is under the resolved directory: on
+    # macOS the temporary directory is reached through a symlink (``/tmp``
+    # and ``/var`` are links into ``/private``), and the unresolved path
+    # names a file the writer rightly never wrote.
+    let allUsers = root / dropDrive(expandFilename(pwshDir)).strip(
+      trailing = false, chars = {'/', '\\'}) / "profile.ps1"
     check tag() in readFile(allUsers)
     check cliRegisterCompletion(reg).only(crUnchanged)
     let removed = cliUnregisterCompletion(reg)
