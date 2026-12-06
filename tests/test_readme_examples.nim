@@ -3,9 +3,9 @@
 ## The README is the library's public documentation, so its examples must be
 ## real programs: each block is written to a temporary file and built and run
 ## with the compiler that built this test (``nim c -r``, isolated from user
-## and parent configuration, with ``src/`` on the path and nothing else:
-## clispec depends on no other package). The examples carry their own
-## ``assert``s, which run here. Invoking the compiler is the only
+## and parent configuration, with ``src/`` and clispec's one dependency,
+## nim-exec-protocols, on the path and nothing else). The examples carry
+## their own ``assert``s, which run here. Invoking the compiler is the only
 ## way to check that documentation code compiles, so nothing is mocked.
 ##
 ## A block that cannot compile with clispec alone (an excerpt of a program
@@ -28,6 +28,7 @@
 ## they do not compile.
 
 import std/[os, osproc, strutils, tempfiles, unittest]
+import ./deps
 
 const
   testsDir = currentSourcePath().parentDir()
@@ -128,11 +129,13 @@ proc withoutMarkers(markdown: string): string =
 
 proc compileAndRun(dir: string; index: int; code: string):
     tuple[output: string, exitCode: int] =
-  ## Builds and runs one block in ``dir`` with clispec alone on the path.
+  ## Builds and runs one block in ``dir`` with clispec (and its dependency)
+  ## alone on the path.
   let file = dir / ("readme_example_" & $index & ".nim")
   writeFile(file, code)
   var args = @[compilerExe(), "c", "-r", "--hints:off",
-    "--skipParentCfg", "--skipUserCfg", "--path:" & srcDir]
+    "--skipParentCfg", "--skipUserCfg", "--path:" & srcDir,
+    "--path:" & execProtocolsSrc()]
   args.add(["--nimcache:" & (dir / ("cache_" & $index)),
     "-o:" & (dir / ("readme_example_" & $index)), file])
   execCmdEx(quoteShellCommand(args))

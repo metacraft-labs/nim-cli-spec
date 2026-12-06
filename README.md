@@ -22,8 +22,11 @@ and deriving everything else from that description. This release provides:
   (`clispec/completion_scripts`). Completers (`clispec/completers`) supply
   values that are known only at run time.
 
-Clispec depends on nothing but the Nim standard library. It also describes
-the command lines of external tools that a program runs.
+Clispec depends on the Nim standard library and on one small package,
+[nim-exec-protocols](https://github.com/metacraft-labs/nim-exec-protocols),
+which writes the note through which a program says that it answers shell
+completion requests ([The program's own command line](#the-programs-own-command-line)).
+It also describes the command lines of external tools that a program runs.
 
 ### Clispec and confutils
 
@@ -2171,7 +2174,102 @@ scripts. A program that dispatches some words itself before parsing (a thin
 front end that hands everything else to another executable, say) forwards
 `__complete ...` unchanged to the executable that holds the description;
 `CliOptions.completionEntry` changes the word, and `Tool.completionReply`
-computes the answer without `load`.
+computes the answer without `load`. `load` also takes the first word
+`--exec-protocol=complete-request/1` (`CompleteRequestArgument`) as a
+completion request, with the same answer: that is the request in the form
+of the Executable Protocol Note, below. `CliOptions.disableCompletionEntry`
+turns off both words.
+
+#### The program's own command line
+
+A clispec program can tell other tools, without being run, that it answers
+completion requests. It carries an _Executable Protocol Note_ in its own
+file: a short text listing the machine protocols the program answers beside
+its ordinary command line, one id per line, here `complete-request/1`:
+
+```text
+exec-protocols/1
+complete-request/1
+
+```
+
+The note is an ELF note `.note.exec-protocols` (`readelf -n` prints it), the
+Mach-O section `__TEXT,__xproto` or the PE section `.xproto`.
+[nim-exec-protocols](https://github.com/metacraft-labs/nim-exec-protocols)
+writes it and reads it from any binary, whatever language built it, and its
+README states the format and the protocols. `complete-request/1` is the
+completion request above, invoked as
+`<program> --exec-protocol=complete-request/1 <shell> <arguments...>`, so a
+tool that completes a command line which runs the program (or that writes
+the program's completion scripts when it packages it) asks the program
+itself, and knows it can before it runs it.
+
+A program can hold several descriptions, its own command line and those of
+the tools it runs, and only its own answers for the program. So the main
+module names it, once, after the description:
+
+```nim
+import std/os
+import clispec
+import exec_protocols
+
+cliProgram(Tool, "tool"):
+  boolFlag verbose is bool, short = 'v', help = "Talk more"
+  subcmd "build", help = "Build a project":
+    flag mode is string, values = ["debug", "release"]
+
+cliOwnCommandLine(Tool)
+
+proc answer(argv: seq[string]): string =
+  try:
+    discard Tool.load(argv)
+  except CliCompletionRequest as e:
+    result = e.text
+
+# The protocol form gets the completion word's answer.
+let words = @["zsh", "build", "--mode", "r"]
+assert answer(@["--exec-protocol=complete-request/1"] & words) == "release\n"
+assert answer(@["--exec-protocol=complete-request/1"] & words) ==
+  answer(@["__complete"] & words)
+
+# The note is in the program's own file, read without running it.
+assert readExecProtocols(getAppFilename()).ids == @["complete-request/1"]
+```
+
+`cliOwnCommandLine(Tool)` does two things when its module is the program's
+main module, and nothing in any other module:
+
+- It lists `complete-request/1` in the program's note.
+- It refuses a first argument `--exec-protocol=<id>` whose id the program
+  does not answer, before the code below it runs: the program exits with 64
+  (`EX_USAGE`) and names the id and what it answers on standard error. A
+  later argument that looks like one is an ordinary argument.
+
+A program that answers completion requests itself, or not at all, passes
+`CliOptions(disableCompletionEntry: true)` to `load` and writes
+`cliOwnCommandLine(Tool, disableCompletionEntry = true)`: the program's note
+then lists no protocol, and the program refuses
+`--exec-protocol=complete-request/1` like any other id. A description that
+is not named this way writes nothing.
+
+A program carries one note, even when other libraries in it answer
+protocols on its first argument too. They meet in
+[nim-exec-protocols](https://github.com/metacraft-labs/nim-exec-protocols)'
+registry: `cliOwnCommandLine` adds `complete-request/1` to the program's
+ids, and writes the note and refuses unanswered ids itself only when no
+library has claimed the note.
+[nim-entrypoints](https://github.com/metacraft-labs/nim-entrypoints), whose
+`main:` block owns the program's first argument, claims it when it is
+imported and writes the one note in `main:`: the note lists
+`complete-request/1` once, nim-entrypoints passes
+`--exec-protocol=complete-request/1 ...` to `main` unchanged, and `load`
+answers it there. Write the statement anywhere before `main:`, best after
+`import entrypoints`. Written before that import, the statement cannot know
+that nim-entrypoints will come, so clispec writes the note; `main:` then
+writes nothing more when the binary answers only the ids that note lists,
+and stops the compile, naming the statement and saying to import
+`entrypoints` before it, when the binary would answer more (the tests
+entry's `test/1`, say).
 
 ### How parsing is layered
 
@@ -2362,7 +2460,11 @@ just lint            # nim check over the library and the tests, also for Window
 ```
 
 Without Nix, any Nim 2.x will do: `nimble test` (and `nimble e2e`, which
-skips, loudly, each shell that is not on `PATH`).
+skips, loudly, each shell that is not on `PATH`). The tests find
+nim-exec-protocols and nim-entrypoints, which one test builds programs with,
+through `CLISPEC_EXEC_PROTOCOLS_PATH` and `CLISPEC_ENTRYPOINTS_PATH` (their
+`src` directories), else as checkouts beside this one; the dev shell sets
+both.
 
 ## License
 

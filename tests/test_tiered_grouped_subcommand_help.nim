@@ -38,6 +38,7 @@
 ## compiler.
 
 import std/[json, os, osproc, strutils, tempfiles, unittest]
+import ./deps
 
 import clispec
 
@@ -122,6 +123,7 @@ proc nimCheck(file, nimcache: string): tuple[output: string, exitCode: int] =
     nim = findExe("nim")
   execCmdEx(quoteShellCommand([nim, "check", "--hints:off",
     "--skipParentCfg", "--skipUserCfg", "--path:" & srcDir,
+    "--path:" & execProtocolsSrc(),
     "--nimcache:" & nimcache, file]))
 
 suite "test_tiered_grouped_subcommand_help":

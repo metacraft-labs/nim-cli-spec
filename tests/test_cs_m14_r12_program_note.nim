@@ -1,0 +1,329 @@
+## test_cs_m14_r12_program_note: a program whose own command line is a
+## clispec description lists ``complete-request/1`` in its Executable
+## Protocol Note and answers ``--exec-protocol=complete-request/1`` as it
+## answers its completion word; any other description writes nothing.
+##
+## The fixtures in ``tests/fixtures/cs_m14_note/`` share one description
+## (``tool_cli.nim``, exported from a module of its own) and are built with
+## the compiler that built this test; each built binary's note is read back
+## with nim-exec-protocols' reader, never by running the binary, and the
+## binaries are then run:
+##
+## * ``plain``: names the description (``cliOwnCommandLine(Tool)``) without
+##   nim-entrypoints. One note, read from its section, listing
+##   ``complete-request/1``. Its answer to
+##   ``--exec-protocol=complete-request/1 <shell> ...`` equals its answer to
+##   ``__complete <shell> ...`` byte for byte, for every shell, and is not
+##   empty (so the equality is not two empty answers). An id it does not
+##   answer (another protocol, another major of this one, an empty id) as
+##   the first argument exits 64 (``EX_USAGE``) before the program's code
+##   below the statement runs, naming the id and what it answers on standard
+##   error, with nothing on standard output, as the note's spec sets for a
+##   producer. The protocol argument later on the command line is an
+##   ordinary argument (a usage error, 2).
+## * ``disabled``: ``cliOwnCommandLine(Tool, disableCompletionEntry =
+##   true)`` with the same option given to ``load``: one note listing no
+##   protocol, and both ``--exec-protocol=complete-request/1`` (64) and
+##   ``__complete`` (an ordinary, rejected word) get no completion answer.
+## * ``unnamed`` (negative control of ``plain``): the same program without
+##   the statement. No note, and an unanswered protocol id is an ordinary
+##   unknown flag (2), so the note and the 64 come from the statement.
+## * ``from_library``: the statement written in an imported module
+##   (``names_itself.nim``), not the main module: no note.
+## * ``with_entrypoints``: nim-entrypoints' ``main:`` owns the note. Exactly
+##   one note, listing the id once; the request reaches clispec's parser
+##   (``load`` answers it, which the fixture reports on standard error), with
+##   the completion word's answer; an unanswered id exits 64.
+## * ``entrypoints_after``: the statement BEFORE ``import entrypoints``.
+##   clispec writes the note, and ``main:`` (``main`` alone, which answers
+##   exactly that note's ids) writes nothing more: exactly one note, the id
+##   once, answered by clispec's parser byte for byte, an unanswered id 64.
+##   ``entrypoints_after_tests``, the same with the tests entry built in:
+##   the compile stops at ``main:``, naming the statement and the fix
+##   (import ``entrypoints`` before it); built with ``main`` alone it
+##   compiles, with one note (control). Negative control of the order: the
+##   same program with the import first (``with_entrypoints``).
+## * ``imported_with_entrypoints``: the statement in an imported module of
+##   a program with nim-entrypoints adds nothing: its one note lists no
+##   protocol, and the id is refused with 64.
+## * ``with_describe``: nim-entrypoints with its ``complete`` entry
+##   (``-d:entrypoint=main,complete``): one note, the id once, answered by
+##   the entry with the same text; built with ``main`` alone, ``main``
+##   answers through clispec's parser.
+##
+## Compile-time refusals: a type that is not a description, and a value of
+## ``disableCompletionEntry`` other than ``true`` or ``false``.
+##
+## The note's format and the reader are nim-exec-protocols'; the processes,
+## files and the compiler are real, so nothing is mocked.
+
+import std/[base64, os, osproc, streams, strutils, tempfiles, unittest]
+import ./deps
+import clispec
+import exec_protocols
+
+const
+  testsDir = currentSourcePath().parentDir()
+  srcDir = testsDir.parentDir() / "src"
+  fixturesDir = testsDir / "fixtures" / "cs_m14_note"
+  protocolWord = "--exec-protocol=complete-request/1"
+  bashWordBreaks = " \t\n\"'><=;|&(:"
+
+type Run = object
+  output, errors: string
+  code: int
+
+proc compilerExe(): string =
+  result = getCurrentCompilerExe()
+  if not fileExists(result):
+    result = findExe("nim")
+
+let scratch = createTempDir("clispec_cs_m14_note_", "")
+
+proc nimArgs(command, name: string; entrypoints: bool;
+             defines: openArray[string] = []): seq[string] =
+  result = @[compilerExe(), command, "--hints:off", "--skipParentCfg",
+    "--skipUserCfg", "--path:" & srcDir, "--path:" & execProtocolsSrc()]
+  if entrypoints:
+    result.add("--path:" & entrypointsSrc())
+  for d in defines:
+    result.add("-d:" & d)
+  result.add("--nimcache:" & (scratch / ("nimcache_" & name & "_" &
+    $defines.len)))
+
+proc build(name: string; entrypoints = false;
+           defines: openArray[string] = []; output = name): string =
+  ## Builds the fixture ``name`` into the scratch directory as ``output``.
+  result = scratch / addFileExt(output, ExeExt)
+  let (text, code) = execCmdEx(quoteShellCommand(
+    nimArgs("c", output, entrypoints, defines) &
+    @["-o:" & result, fixturesDir / (name & ".nim")]))
+  checkpoint(text)
+  doAssert code == 0, "the fixture " & name & " does not compile:\n" & text
+
+proc run(exe: string; args: varargs[string]): Run =
+  ## Runs ``exe``; its outputs are small, so reading one pipe after the
+  ## other cannot stall it.
+  let p = startProcess(exe, args = @args, options = {})
+  p.inputStream.close()
+  result.output = p.outputStream.readAll()
+  result.errors = p.errorStream.readAll()
+  result.code = p.waitForExit()
+  p.close()
+
+# The checking helpers below are templates, not procedures: `check` marks
+# the test that runs it as failed only when it expands inside the test's
+# body (in a procedure it only sets the exit code, and the test reads OK).
+
+template note(exe: string): ExecProtocols =
+  ## The binary's note, read from its file.
+  block:
+    let found = readExecProtocols(exe)
+    checkpoint("note of " & exe & ": ids " & $found.ids & ", documents " &
+      $found.documents.len & ", diagnostics " & $found.diagnosticLines)
+    check found.diagnostics.len == 0
+    found
+
+proc requests(): seq[seq[string]] =
+  ## One completion request per shell, each with a non-empty answer from the
+  ## fixture's description (the value of ``--mode`` starting with ``r``).
+  @[@["bash", bashWordBreaks, "tool build --mode r"],
+    @["zsh", "build", "--mode", "r"],
+    @["fish", "build", "--mode", "r"],
+    @["powershell", ":" & encode("build"), ":" & encode("--mode"),
+      ":" & encode("r")],
+    @["pwsh", ":" & encode("build"), ":" & encode("--mode"),
+      ":" & encode("r")]]
+
+template checkSameAnswers(exe: string; byLoad: bool) =
+  ## The protocol form answers each request with the completion word's
+  ## answer, byte for byte; ``byLoad``: clispec's parser answered it.
+  for request in requests():
+    let byWord = run(exe, @["__complete"] & request)
+    let byProtocol = run(exe, @[protocolWord] & request)
+    checkpoint(request[0] & ": word " & byWord.output.escape & ", protocol " &
+      byProtocol.output.escape & byProtocol.errors.escape)
+    check byWord.code == 0
+    check byProtocol.code == 0
+    check byWord.output.len > 0
+    check "release" in byProtocol.output
+    check byProtocol.output == byWord.output
+    check ("answered by load" in byProtocol.errors) == byLoad
+  # An unknown shell: an empty answer and 0.
+  check run(exe, protocolWord, "tcsh", "x") == Run(code: 0,
+    errors: (if byLoad: "body\nanswered by load\n" else: ""))
+
+template checkRefused(exe, id: string; answered: string) =
+  ## ``--exec-protocol=<id>`` first: 64, before the program's code runs.
+  let r = run(exe, "--exec-protocol=" & id, "zsh", "x")
+  checkpoint(r.errors)
+  check r.code == 64
+  check r.output == ""
+  check ("'" & id & "'") in r.errors
+  check answered in r.errors
+  check "body" notin r.errors
+
+suite "test_cs_m14_r12_program_note":
+
+  test "the protocol word is a completion request in-process":
+    check CompleteRequestArgument == execProtocolArgument(
+      completeRequestProtocol)
+    check cliIsCompletionRequest([protocolWord, "zsh"])
+    check cliIsCompletionRequest(["__complete", "zsh"])
+    check not cliIsCompletionRequest([protocolWord, "zsh"],
+      CliOptions(disableCompletionEntry: true))
+    check not cliIsCompletionRequest(["x", protocolWord])
+    check not cliIsCompletionRequest(["--exec-protocol=help-json/1"])
+    check cliIsCompletionRequest([protocolWord, "zsh"],
+      CliOptions(completionEntry: "__other"))
+    check cliProtocolRefusal([protocolWord], ["complete-request/1"],
+      "t") == ""
+    check cliProtocolRefusal(["build"], [], "t") == ""
+    check cliProtocolRefusal([], [], "t") == ""
+    check cliProtocolRefusal(["--exec-protocol=test/1"],
+      ["complete-request/1"], "t") == "t: this program does not answer " &
+      "the protocol 'test/1'; it answers: complete-request/1 (its " &
+      "Executable Protocol Note lists them)"
+    check cliProtocolRefusal([protocolWord], [], "t") ==
+      "t: this program does not answer the protocol " &
+      "'complete-request/1'; it answers no protocol"
+
+  test "a plain clispec program lists complete-request/1 and answers it":
+    let exe = build("plain")
+    let n = note(exe)
+    check n.ids == @["complete-request/1"]
+    check n.documents.len == 1
+    if n.documents.len == 1:
+      check n.documents[0].ids == @["complete-request/1"]
+      check n.documents[0].source != nsScan
+    checkSameAnswers(exe, byLoad = true)
+
+  test "a plain clispec program refuses an id it does not answer with 64":
+    let exe = build("plain")
+    for id in ["help-json/1", "test/1", "complete-request/2", "", "x"]:
+      checkRefused(exe, id, "it answers: complete-request/1")
+    # Not the first argument: an ordinary argument, rejected as such.
+    let later = run(exe, "build", "--exec-protocol=help-json/1")
+    check later.code == 2
+    check "body" in later.errors
+    # The program still runs with its ordinary arguments.
+    check run(exe, "build", "--mode", "debug").output == "ran\n"
+
+  test "disableCompletionEntry: a note listing nothing, no protocol answer":
+    let exe = build("disabled")
+    let n = note(exe)
+    check n.ids.len == 0
+    check n.documents.len == 1
+    if n.documents.len == 1:
+      check n.documents[0].ids.len == 0
+    checkRefused(exe, "complete-request/1", "it answers no protocol")
+    let byWord = run(exe, "__complete", "zsh", "build", "--mode", "r")
+    check byWord.code == 2
+    check "release" notin byWord.output
+
+  test "negative control: the same program without the statement":
+    let exe = build("unnamed")
+    let n = note(exe)
+    check n.ids.len == 0
+    check n.documents.len == 0
+    # Nothing refuses the id: the parser rejects an unknown flag.
+    let r = run(exe, "--exec-protocol=help-json/1")
+    check r.code == 2
+    check "body" in r.errors
+    # The parser still takes the protocol word as a completion request.
+    let answer = run(exe, protocolWord, "zsh", "build", "--mode", "r")
+    check answer.output == "release\n"
+
+  test "the statement in a module that is not the main module does nothing":
+    let exe = build("from_library")
+    let n = note(exe)
+    check n.ids.len == 0
+    check n.documents.len == 0
+    check run(exe, "--exec-protocol=help-json/1").code == 2
+
+  test "with nim-entrypoints: one note, and main's parser answers":
+    let exe = build("with_entrypoints", entrypoints = true)
+    let n = note(exe)
+    check n.ids == @["complete-request/1"]
+    check n.documents.len == 1
+    if n.documents.len == 1:
+      check n.documents[0].ids == @["complete-request/1"]
+    checkSameAnswers(exe, byLoad = true)
+    # nim-entrypoints refuses the ids nobody answers.
+    let r = run(exe, "--exec-protocol=help-json/1")
+    check r.code == 64
+    check "body" notin r.errors
+    check run(exe, "build").output == "ran\n"
+
+  test "the statement before `import entrypoints`: still one note":
+    let exe = build("entrypoints_after", entrypoints = true)
+    let n = note(exe)
+    check n.ids == @["complete-request/1"]
+    check n.documents.len == 1
+    if n.documents.len == 1:
+      check n.documents[0].ids == @["complete-request/1"]
+      check n.documents[0].source != nsScan
+    checkSameAnswers(exe, byLoad = true)
+    # The answer is the plain program's, byte for byte.
+    let plain = build("plain")
+    for request in requests():
+      check run(exe, @[protocolWord] & request).output ==
+        run(plain, @[protocolWord] & request).output
+    for id in ["help-json/1", "test/1", "complete-request/2"]:
+      checkRefused(exe, id, "it answers: complete-request/1")
+    check run(exe, "build").output == "ran\n"
+
+  test "before `import entrypoints`, an entry's id stops the compile":
+    let name = "entrypoints_after_tests"
+    let (text, code) = execCmdEx(quoteShellCommand(
+      nimArgs("c", name & "_tests", true, ["entrypoint=main,tests"]) &
+      @["-o:" & (scratch / addFileExt(name & "_tests", ExeExt)),
+        fixturesDir / (name & ".nim")]))
+    checkpoint(text)
+    check code != 0
+    check "nim-entrypoints writes this program's Executable Protocol " &
+      "Note, listing test/1, complete-request/1, but clispec's " &
+      "cliOwnCommandLine(Tool) already wrote it at " in text
+    check (name & ".nim(10, 19), listing complete-request/1") in text
+    check "import entrypoints (or a module that imports it) before " in text
+    # Control: built with `main` alone, it compiles with one note.
+    let mainOnly = build(name, entrypoints = true, output = name & "_main")
+    let n = note(mainOnly)
+    check n.ids == @["complete-request/1"]
+    check n.documents.len == 1
+
+  test "the statement in an imported module of a nim-entrypoints program":
+    let exe = build("imported_with_entrypoints", entrypoints = true)
+    let n = note(exe)
+    check n.ids.len == 0
+    check n.documents.len == 1
+    checkRefused(exe, "complete-request/1", "it answers no protocol")
+
+  test "with nim-entrypoints' complete entry: one note, the id once":
+    let both = build("with_describe", entrypoints = true,
+      ["entrypoint=main,complete"], output = "with_describe_complete")
+    var n = note(both)
+    check n.ids == @["complete-request/1"]
+    check n.documents.len == 1
+    if n.documents.len == 1:
+      check n.documents[0].ids == @["complete-request/1"]
+    # The entry answers, with the text clispec's parser would give.
+    checkSameAnswers(both, byLoad = false)
+    let mainOnly = build("with_describe", entrypoints = true,
+      output = "with_describe_main")
+    n = note(mainOnly)
+    check n.ids == @["complete-request/1"]
+    check n.documents.len == 1
+    checkSameAnswers(mainOnly, byLoad = true)
+
+  test "the statement refuses what is not a description at compile time":
+    for (name, message) in [
+        ("not_a_description", "NotOne is not a clispec description"),
+        ("bad_argument", "disableCompletionEntry must be true or false")]:
+      let (text, code) = execCmdEx(quoteShellCommand(
+        nimArgs("check", name, false) & @[fixturesDir / (name & ".nim")]))
+      checkpoint(text)
+      check code != 0
+      check message in text
+
+removeDir(scratch)

@@ -9,6 +9,7 @@
 ## its pid, and every read has a deadline.
 
 import std/[os, osproc, streams, strtabs, strutils, times]
+import ./deps
 
 when not defined(windows):
   import std/posix
@@ -40,7 +41,7 @@ proc nimCommand*(compiler, scratch, name, command: string;
   ## each), its nimcache under ``scratch``; the output and exit code. The
   ## test passes the compiler that built it.
   var args = @[compiler, command, "--hints:off", "--skipParentCfg",
-    "--skipUserCfg", "--path:" & srcDir,
+    "--skipUserCfg", "--path:" & srcDir, "--path:" & execProtocolsSrc(),
     "--nimcache:" & (scratch / ("nimcache_" & name))]
   for d in defines:
     args.add("-d:" & d)

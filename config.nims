@@ -1,5 +1,14 @@
 switch("path", "src")
 
+## Clispec's dependency, nim-exec-protocols: `CLISPEC_EXEC_PROTOCOLS_PATH`
+## (the dev shell sets it), else a checkout beside this one.
+block execProtocolsPath:
+  var dir = getEnv("CLISPEC_EXEC_PROTOCOLS_PATH")
+  if dir.len == 0:
+    dir = thisDir() & "/../nim-exec-protocols/src"
+  if fileExists(dir & "/exec_protocols.nim"):
+    switch("path", dir)
+
 ## Worktree-local nimcache: every Nim compile inside this checkout keeps its
 ## intermediate files (its nimcache) INSIDE this checkout.
 ##
