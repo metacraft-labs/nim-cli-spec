@@ -69,7 +69,6 @@
 
 import std/[base64, os, osproc, streams, strtabs, strutils, tempfiles, times,
   unittest]
-import ./deps
 
 import ./powershell_driver
 import clispec/[completion, completion_register]
@@ -513,8 +512,7 @@ suite "e2e_cs_m5_real_shell_completion":
       createDir(binDir)
       let (output, code) = execCmdEx(quoteShellCommand([compilerExe(), "c",
         "--hints:off", "--skipParentCfg", "--skipUserCfg",
-        "--path:" & srcDir,
-        "--path:" & execProtocolsSrc(), "--nimcache:" & (scratch / "nimcache"),
+        "--path:" & srcDir, "--nimcache:" & (scratch / "nimcache"),
         "-o:" & (binDir / addFileExt("shx", ExeExt)), fixtureSource]))
       checkpoint(output)
       doAssert code == 0, "the fixture does not compile:\n" & output

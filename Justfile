@@ -26,14 +26,8 @@
 ##     it rather than check with 2.2 alone.
 ##   * `format` runs `nimpretty` when it is available.
 ##
-## Clispec depends on one package, nim-exec-protocols, which writes the
-## Executable Protocol Note of a program whose own command line is a clispec
-## description (`clispec/program_note`) and whose reader the tests use: its
-## `src` directory is `CLISPEC_EXEC_PROTOCOLS_PATH`, else a checkout of
-## nim-exec-protocols beside this one, and every recipe refuses to run
-## without it. One test also builds programs with nim-entrypoints
-## (`CLISPEC_ENTRYPOINTS_PATH`, else a checkout beside this one); the dev
-## shell provides both, and the tests fail when one is missing.
+## The tests need nothing but the compiler and the standard library: clispec
+## depends on no other package.
 ##
 ## Hermetic flags (`--skipParentCfg --skipUserCfg`) are baked into `nim-flags`
 ## so every invocation gets the same isolation. That switches off
@@ -46,21 +40,16 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 alias t := test
 alias fmt := format
 
-# The library's dependency (see the header).
-exec-protocols := env_var_or_default("CLISPEC_EXEC_PROTOCOLS_PATH", justfile_directory() / ".." / "nim-exec-protocols" / "src")
-src-paths := "--path:src --path:" + exec-protocols
-# Refuses to go on when the dependency is not where `exec-protocols` says.
-require-deps := 'if [[ ! -f "' + exec-protocols + '/exec_protocols.nim" ]]; then echo "nim-exec-protocols is not at ' + exec-protocols + '; set CLISPEC_EXEC_PROTOCOLS_PATH to its src directory, or run inside the dev shell (nix develop), which sets it" >&2; exit 1; fi'
+src-paths := "--path:src"
 nim-flags := "--skipParentCfg --skipUserCfg --hints:off"
 nimcache := ".nimcache"
-tests := "test_dsl_model test_extension test_cs_m2_model_round_trip test_cs_m2_invalid_declarations_fail_to_compile test_cs_m3_parser_accepts_declared_forms test_cs_m3_parser_error_taxonomy test_cs_m3_help_matches_model test_readme_examples test_cs_m4b_convention_conversion test_cs_m4b_per_source_convention test_cs_m4b_override_precedence test_cs_m5_engine_completes_every_level test_cs_m5_internal_parameters_work_unlisted test_cs_m9_clispec_has_no_serialization_dependency test_cs_m10_help_layout test_cs_m10_parse_compat_rules test_cs_m10_confutils_compat_record test_cs_m10_command_word_rules test_cs_m10_dash_and_letter_rules test_cs_m5b_help_matches_design test_cs_m5b_no_color_and_not_a_terminal test_cs_m5c_colour_detection test_cs_m5c_styled_goldens test_cs_m5c_compile_time_knobs_shrink test_type_check_nodes_carry_written_position test_cs_m6_after_separator test_tiered_grouped_subcommand_help test_retired_spellings test_cs_m6_render_argv test_cs_m6b_config_check test_cs_m6_splice_unbound test_cs_m7_completion_install_locations test_cs_m8d_completion_register test_cs_m14_r12_program_note test_exported_load_from_another_module test_program_carries_no_source_location test_run_time_types_have_no_location_fields test_suite_lists_agree"
+tests := "test_dsl_model test_extension test_cs_m2_model_round_trip test_cs_m2_invalid_declarations_fail_to_compile test_cs_m3_parser_accepts_declared_forms test_cs_m3_parser_error_taxonomy test_cs_m3_help_matches_model test_readme_examples test_cs_m4b_convention_conversion test_cs_m4b_per_source_convention test_cs_m4b_override_precedence test_cs_m5_engine_completes_every_level test_cs_m5_internal_parameters_work_unlisted test_cs_m9_clispec_has_no_serialization_dependency test_cs_m10_help_layout test_cs_m10_parse_compat_rules test_cs_m10_confutils_compat_record test_cs_m10_command_word_rules test_cs_m10_dash_and_letter_rules test_cs_m5b_help_matches_design test_cs_m5b_no_color_and_not_a_terminal test_cs_m5c_colour_detection test_cs_m5c_styled_goldens test_cs_m5c_compile_time_knobs_shrink test_type_check_nodes_carry_written_position test_cs_m6_after_separator test_tiered_grouped_subcommand_help test_retired_spellings test_cs_m6_render_argv test_cs_m6b_config_check test_cs_m6_splice_unbound test_cs_m7_completion_install_locations test_cs_m8d_completion_register test_exported_load_from_another_module test_program_carries_no_source_location test_run_time_types_have_no_location_fields test_suite_lists_agree"
 e2e-tests := "e2e_cs_m5_real_shell_completion"
 
 # Compile every test module without running it.
 build:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{require-deps}}
     mkdir -p test-logs
     : > test-logs/build.log
     for t in {{tests}} {{e2e-tests}}; do
@@ -72,7 +61,6 @@ build:
 test:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{require-deps}}
     mkdir -p test-logs
     : > test-logs/test.log
     for t in {{tests}}; do
@@ -84,7 +72,6 @@ test:
 e2e:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{require-deps}}
     mkdir -p test-logs
     : > test-logs/e2e.log
     for t in {{e2e-tests}}; do
@@ -96,7 +83,6 @@ e2e:
 lint:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{require-deps}}
     mkdir -p test-logs
     nim check {{nim-flags}} --nimcache:{{nimcache}}/src/clispec_check {{src-paths}} \
       src/clispec.nim 2>&1 | tee test-logs/lint.log

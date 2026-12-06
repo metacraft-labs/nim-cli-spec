@@ -157,11 +157,8 @@ type
       ## asks the program for candidates (``clispec/completion``);
       ## ``DefaultCompletionEntry`` (``__complete``) when empty.
     disableCompletionEntry*: bool
-      ## Do not treat that word, nor ``--exec-protocol=complete-request/1``,
-      ## as a completion request: the program answers completion requests
-      ## itself, or not at all (and names its command line with
-      ## ``cliOwnCommandLine(T, disableCompletionEntry = true)``, so its
-      ## Executable Protocol Note does not list ``complete-request/1``).
+      ## Do not treat that word as a completion request: the program
+      ## answers completion requests itself, or not at all.
     helpLayout*: CliHelpLayout = cliDefaultHelpLayout
       ## The layout of the help text a ``CliHelpRequest`` carries
       ## (``clispec/help``): the standard page unless set

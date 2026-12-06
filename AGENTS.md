@@ -8,12 +8,8 @@ shell completion from it. `README.md` describes all of it and the extension mech
 first. Configuration files, the environment, merge rules and the origin
 object are not here: confutils (`metacraft-labs/nim-confutils`) is
 instantiated over a clispec description and provides them, delegating the
-command line to this library. Clispec depends on the standard library and
-on nim-exec-protocols, which writes the Executable Protocol Note of a program
-whose own command line is a clispec description (`clispec/program_note`);
-the dev shell sets `CLISPEC_EXEC_PROTOCOLS_PATH` to it, and
-`CLISPEC_ENTRYPOINTS_PATH` to nim-entrypoints, which one test builds
-programs with (`tests/deps.nim` finds both).
+command line to this library. Clispec depends on nothing but the standard
+library.
 
 ## Commands
 
@@ -93,17 +89,6 @@ programs with (`tests/deps.nim` finds both).
   walks the words with the parser's flag matching, `cliMatchFlagWord`), the
   `__complete` protocol (`cliCompletionReply`, `CliCompletionRequest`), the
   bash command-line reader and per-shell quoting.
-- `src/clispec/program_note.nim`: `cliOwnCommandLine(T)`, which the main
-  module writes to name the program's own command line: it lists
-  `complete-request/1` in the program's one Executable Protocol Note
-  through nim-exec-protocols' registry (`addProgramProtocol`; the note is
-  nim-entrypoints' when it claimed it, else clispec writes it and refuses
-  an unanswered `--exec-protocol=<id>` with 64), in either order of the
-  statement and `import entrypoints`. `load` answers
-  `--exec-protocol=complete-request/1` (`CompleteRequestArgument` in
-  `completion.nim`) as it answers `__complete`.
-  `tests/test_cs_m14_r12_program_note.nim` builds programs and reads their
-  notes back with nim-exec-protocols' reader.
 - `src/clispec/completion_scripts.nim`: the Bash, Zsh, Fish and PowerShell
   scripts (`cliCompletionScript`). They stay thin: no knowledge of any
   command line, and nothing the program prints is evaluated.

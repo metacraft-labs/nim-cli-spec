@@ -6,24 +6,6 @@
     nixpkgs.follows = "nixos-modules/nixpkgs-unstable";
     flake-parts.follows = "nixos-modules/flake-parts";
     git-hooks.follows = "nixos-modules/git-hooks-nix";
-
-    # The library's one dependency: nim-exec-protocols writes the
-    # Executable Protocol Note of a program whose own command line is a
-    # clispec description, and the tests read it back with its reader. Its
-    # sources only; the recipes and the tests put them on the Nim path
-    # (`CLISPEC_EXEC_PROTOCOLS_PATH`).
-    nim-exec-protocols = {
-      url = "github:metacraft-labs/nim-exec-protocols/agents";
-      flake = false;
-    };
-
-    # For one test only (`tests/test_cs_m14_r12_program_note.nim`), which
-    # builds programs that use nim-entrypoints. Its sources only
-    # (`CLISPEC_ENTRYPOINTS_PATH`); the library does not import it.
-    nim-entrypoints = {
-      url = "github:metacraft-labs/nim-entrypoints/agents";
-      flake = false;
-    };
   };
 
   outputs =
@@ -57,9 +39,8 @@
           #
           # `mkShell`'s stdenv supplies the C back-end `nim c` shells out to
           # (gcc on Linux, clang on macOS), matching the `uses:` floor in
-          # `repro.nim`. The library needs `nim`, the standard library and
-          # nim-exec-protocols; the tests also need nim-entrypoints. Both are
-          # sources from the flake's inputs, named by the variables below.
+          # `repro.nim`. The library and its tests need nothing beyond `nim`
+          # and the standard library.
           #
           # No shellHook installs git hooks. The rules live in the committed
           # `.pre-commit-config.yaml` (the flake provides the tools, the
@@ -92,10 +73,6 @@
             # The further compilers `just lint` runs its cross-OS check with
             # (see the Justfile); the recipe refuses to run without one.
             CLISPEC_EXTRA_NIM = "${nimFork}/bin/nim";
-            # Where the recipes and the tests find the library's dependency
-            # and the package one test builds with (their `src` directories).
-            CLISPEC_EXEC_PROTOCOLS_PATH = "${inputs.nim-exec-protocols}/src";
-            CLISPEC_ENTRYPOINTS_PATH = "${inputs.nim-entrypoints}/src";
           };
 
           # The library is source: consumers put `src/` on their Nim path.

@@ -64,7 +64,6 @@
 ## here is mocked.
 
 import std/[os, osproc, strutils, tempfiles, unittest]
-import ./deps
 
 const
   testsDir = currentSourcePath().parentDir()
@@ -84,8 +83,7 @@ proc nim(command, file: string; options: openArray[string]):
   ## The compiler's ``command`` on ``file``, isolated from the user's and
   ## the checkout's configuration, with ``src/`` on the path.
   execCmdEx(quoteShellCommand(@[compilerExe(), command, "--hints:off",
-    "--skipParentCfg", "--skipUserCfg", "--path:" & srcDir,
-    "--path:" & execProtocolsSrc()] & @options &
+    "--skipParentCfg", "--skipUserCfg", "--path:" & srcDir] & @options &
     @[file]))
 
 const program = """

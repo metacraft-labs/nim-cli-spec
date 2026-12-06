@@ -2636,40 +2636,6 @@
         "type": "github"
       }
     },
-    "nim-entrypoints": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1796569145,
-        "narHash": "sha256-tk0VzyUMHOLA2+zplE4VIal5PVSn8MGIkHgPxV5uf+k=",
-        "owner": "metacraft-labs",
-        "repo": "nim-entrypoints",
-        "rev": "0c634c4080410e67be09dea142186eb41516c235",
-        "type": "github"
-      },
-      "original": {
-        "owner": "metacraft-labs",
-        "ref": "agents",
-        "repo": "nim-entrypoints",
-        "type": "github"
-      }
-    },
-    "nim-exec-protocols": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1796568498,
-        "narHash": "sha256-8Zp/nd6qaUBpYMmW3QWinjXXI5g28nxE7ZSbi63oVBA=",
-        "owner": "metacraft-labs",
-        "repo": "nim-exec-protocols",
-        "rev": "47ea2e3f56d4b665913601c38f5d32b5d153ad48",
-        "type": "github"
-      },
-      "original": {
-        "owner": "metacraft-labs",
-        "ref": "agents",
-        "repo": "nim-exec-protocols",
-        "type": "github"
-      }
-    },
     "nim-fork-src": {
       "flake": false,
       "locked": {
@@ -4847,8 +4813,6 @@
           "nixos-modules",
           "git-hooks-nix"
         ],
-        "nim-entrypoints": "nim-entrypoints",
-        "nim-exec-protocols": "nim-exec-protocols",
         "nixos-modules": "nixos-modules",
         "nixpkgs": [
           "nixos-modules",

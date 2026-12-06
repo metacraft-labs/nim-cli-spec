@@ -31,7 +31,6 @@
 ## are compiled out and the test says so.
 
 import std/[os, osproc, streams, strutils, tables, tempfiles, unittest]
-import ./deps
 
 import ./colour_harness
 
@@ -211,7 +210,6 @@ proc nimArgs(scratch, name, command: string; defines: openArray[string];
              params: string; output = ""): seq[string] =
   result = @[compilerExe(), command, "--hints:off", "--warnings:off",
     "--skipParentCfg", "--skipUserCfg", "--path:" & srcDir,
-    "--path:" & execProtocolsSrc(),
     "--nimcache:" & (scratch / ("nimcache_" & name))]
   if command == "c":
     result.add(["-d:release", "--opt:size", "--parallelBuild:1"])

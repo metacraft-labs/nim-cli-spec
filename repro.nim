@@ -1,20 +1,12 @@
 ## Reprobuild project file for nim-cli-spec (the ``clispec`` package).
 ##
-## A Nim library with one dependency, nim-exec-protocols (its
-## ``library exec_protocols``), which writes the Executable Protocol Note of
-## a program whose own command line is a clispec description
-## (``clispec/program_note``) and whose reader the tests use. (One test also
-## builds programs with nim-entrypoints, which it finds itself. Configuration
-## files, and the serialization libraries that read them, are confutils',
-## which is instantiated over a clispec description.)
+## A Nim leaf library: it and its tests need nothing beyond the standard
+## library. (Configuration files, and the serialization libraries that read
+## them, are confutils', which is instantiated over a clispec description.)
 ##
 ## * ``uses:`` declares the tool floor (``nim``, the C back-end ``nim c``
 ##   shells out to and the Justfile's command closure), mirroring
 ##   ``clispec.nimble``'s ``requires "nim >= 2.0.0"``.
-## * ``uses: "nim-exec-protocols"`` names the sibling library, so that
-##   reprobuild builds it from source and puts its ``src/`` on this
-##   package's ``nim c --path:``, as ``clispec.nimble``'s ``requires`` does
-##   for Nimble.
 ## * ``library clispec`` exports ``src/`` (the umbrella ``src/clispec.nim``
 ##   and its submodules under ``src/clispec/``), so a consumer that declares
 ##   ``uses: "nim-cli-spec"`` gets it on its ``nim c --path:``.
@@ -94,8 +86,6 @@ const clispecTests = [
   ClispecTest(source: "tests/test_cs_m6_splice_unbound.nim"),
   ClispecTest(source: "tests/test_cs_m7_completion_install_locations.nim"),
   ClispecTest(source: "tests/test_cs_m8d_completion_register.nim"),
-  ClispecTest(source: "tests/test_cs_m14_r12_program_note.nim",
-    runsCompiler: true),
   ClispecTest(source: "tests/test_exported_load_from_another_module.nim",
     runsCompiler: true),
   ClispecTest(source: "tests/test_program_carries_no_source_location.nim",
@@ -121,12 +111,6 @@ package clispec:
     "bash >=4"
     "mkdir"
     "tee"
-    # The library's dependency: ``src/clispec/completion.nim`` imports
-    # ``exec_protocols/ids`` and ``src/clispec/program_note.nim`` also
-    # ``exec_protocols/registry``, and the tests import its reader. A sibling
-    # Nim library of the workspace, built from source, whose ``src/``
-    # reaches this package's ``nim c --path:``.
-    "nim-exec-protocols"
     # The shells the end-to-end completion test drives (``e2e``); the dev
     # shell provides them. Windows runs only that test's PowerShell leg.
     when not defined(windows):

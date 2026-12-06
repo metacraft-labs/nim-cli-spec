@@ -32,7 +32,6 @@
 ## pid, and every read has a deadline.
 
 import std/[os, osproc, streams, strtabs, strutils, tempfiles, unittest]
-import ./deps
 
 import clispec
 
@@ -200,20 +199,13 @@ proc usageError(argv: openArray[string]): ref CliUsageError =
     return e
   doAssert false, "no usage error for " & $argv
 
-# Templates, not procedures: `check` marks the running test as failed only
-# where it expands inside the test's body; in a procedure it sets the
-# process's exit code and the test still reads OK.
-template checkStyled(styled, plain: string) =
+proc checkStyled(styled, plain: string) =
   ## Styled: escape sequences, and the plain text once they are removed.
-  block:
-    let text = styled
-    check "\e[" in text
-    check cliStripStyles(text) == plain
+  check "\e[" in styled
+  check cliStripStyles(styled) == plain
 
-template checkPlain(output: string) =
-  block:
-    let text = output
-    check "\e" notin text
+proc checkPlain(output: string) =
+  check "\e" notin output
 
 when defined(windows):
   # Not a pass: these cases are not run here.
@@ -228,8 +220,7 @@ suite "test_cs_m5b_no_color_and_not_a_terminal":
       depotExe = scratch / addFileExt("depot", ExeExt)
       let (output, code) = execCmdEx(quoteShellCommand([compilerExe(), "c",
         "--hints:off", "--skipParentCfg", "--skipUserCfg",
-        "--path:" & srcDir,
-        "--path:" & execProtocolsSrc(), "--nimcache:" & (scratch / "nimcache"),
+        "--path:" & srcDir, "--nimcache:" & (scratch / "nimcache"),
         "-o:" & depotExe, fixtureSource]))
       checkpoint(output)
       doAssert code == 0, "the fixture does not compile:\n" & output

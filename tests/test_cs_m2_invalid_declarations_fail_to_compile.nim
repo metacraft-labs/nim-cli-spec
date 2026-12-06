@@ -19,7 +19,6 @@
 ## this test is mocked.
 
 import std/[os, osproc, strutils, tempfiles, unittest]
-import ./deps
 
 const
   testsDir = currentSourcePath().parentDir()
@@ -40,7 +39,6 @@ proc nimCheck(file, nimcache: string): tuple[output: string, exitCode: int] =
   ## configuration, with ``src/`` on the path.
   execCmdEx(quoteShellCommand([compilerExe(), "check", "--hints:off",
     "--skipParentCfg", "--skipUserCfg", "--path:" & srcDir,
-    "--path:" & execProtocolsSrc(),
     "--nimcache:" & nimcache, file]))
 
 proc expectedMessage(text: string): string =

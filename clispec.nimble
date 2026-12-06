@@ -9,17 +9,10 @@ license       = "Apache-2.0"
 srcDir        = "src"
 skipDirs      = @["tests"]
 
-# Clispec's one dependency is nim-exec-protocols, which writes the
-# Executable Protocol Note of a program whose own command line is a clispec
-# description (`clispec/program_note`) and whose reader the tests use.
-# Inside this checkout `config.nims` also finds it beside this one or
-# through `CLISPEC_EXEC_PROTOCOLS_PATH`, as the Justfile and the dev shell
-# do. One test also builds programs with nim-entrypoints, which it finds
-# itself (`CLISPEC_ENTRYPOINTS_PATH`). Configuration files (and the
-# serialization libraries that read them) are confutils', which is
+# Clispec needs nothing beyond the standard library. Configuration files
+# (and the serialization libraries that read them) are confutils', which is
 # instantiated over a clispec description.
 requires "nim >= 2.0.0"
-requires "https://github.com/metacraft-labs/nim-exec-protocols >= 0.1.0"
 
 task test, "Run the test suite":
   for t in ["test_dsl_model", "test_extension", "test_cs_m2_model_round_trip",
@@ -51,7 +44,6 @@ task test, "Run the test suite":
             "test_cs_m6_splice_unbound",
             "test_cs_m7_completion_install_locations",
             "test_cs_m8d_completion_register",
-            "test_cs_m14_r12_program_note",
             "test_exported_load_from_another_module",
             "test_program_carries_no_source_location",
             "test_run_time_types_have_no_location_fields",

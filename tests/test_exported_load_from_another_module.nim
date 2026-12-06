@@ -13,7 +13,6 @@
 ## loaded in one module) with real command lines. Nothing is mocked.
 
 import std/[os, osproc, strutils, tempfiles, unittest]
-import ./deps
 
 import clispec
 
@@ -48,9 +47,7 @@ proc build(name: string): string =
   result = scratch / addFileExt(name, ExeExt)
   let (output, code) = execCmdEx(quoteShellCommand([compilerExe(), "c",
     "--hints:off", "--skipParentCfg", "--skipUserCfg",
-    "--path:" & srcDir,
-    "--path:" & execProtocolsSrc(),
-    "--nimcache:" & (scratch / ("nimcache_" & name)),
+    "--path:" & srcDir, "--nimcache:" & (scratch / ("nimcache_" & name)),
     "-o:" & result, fixturesDir / (name & ".nim")]))
   checkpoint(output)
   doAssert code == 0, "the fixture " & name & " does not compile:\n" & output
