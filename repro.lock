@@ -1,0 +1,14 @@
+schema = "reprobuild.solved-graph-lock.v3"
+
+[lock]
+platform = "amd64-linux"
+optimal = false
+inputs_digest = "fnv1a64:79023d0949dac121"
+variants = []
+packages = [{ name = "bash", version = "4.0.0", source = "bash", selection = "selected" }, { name = "clispec", version = "0.1.0", source = "clispec", selection = "selected" }, { name = "exec_protocols", version = "0.1.0", source = "exec_protocols", selection = "selected" }, { name = "fish", version = "1.0.0", source = "fish", selection = "selected" }, { name = "gcc", version = "12.0.0", source = "gcc", selection = "selected" }, { name = "just", version = "1.0.0", source = "just", selection = "selected" }, { name = "mkdir", version = "1.0.0", source = "mkdir", selection = "selected" }, { name = "nim", version = "2.0.0", source = "nim", selection = "selected" }, { name = "nim-exec-protocols", version = "1.0.0", source = "nim-exec-protocols", selection = "selected" }, { name = "pwsh", version = "1.0.0", source = "pwsh", selection = "selected" }, { name = "tee", version = "1.0.0", source = "tee", selection = "selected" }, { name = "zsh", version = "1.0.0", source = "zsh", selection = "selected" }]
+deps = [
+  { name = "nim-cli-spec", self = "true", coord_kind = "vcs", url = "https://github.com/metacraft-labs/nim-cli-spec", revision = "b5482e5c03f9254b58b325a435749e4642cae85d", integrity = "git-sha1:b5482e5c03f9254b58b325a435749e4642cae85d", version = "", visibility = "public", participation = "", depends = "nim-exec-protocols", tags = "" },
+  # The entry above is this repository itself; its revision changes on every landing,
+  # so it is kept apart from the pins below and a merge that moves one of them never touches it.
+  { name = "nim-exec-protocols", coord_kind = "vcs", url = "https://github.com/metacraft-labs/nim-exec-protocols", revision = "47ea2e3f56d4b665913601c38f5d32b5d153ad48", integrity = "git-sha1:47ea2e3f56d4b665913601c38f5d32b5d153ad48", version = "", visibility = "public", participation = "", depends = "", tags = "" }
+]

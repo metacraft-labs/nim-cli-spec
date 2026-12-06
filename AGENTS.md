@@ -8,8 +8,17 @@ shell completion from it. `README.md` describes all of it and the extension mech
 first. Configuration files, the environment, merge rules and the origin
 object are not here: confutils (`metacraft-labs/nim-confutils`) is
 instantiated over a clispec description and provides them, delegating the
-command line to this library. Clispec depends on nothing but the standard
-library.
+command line to this library. Clispec's core (`import clispec` and every
+module it re-exports) depends on nothing but the standard library: keep it
+so, because reprobuild compiles its recipes against a checkout of this repo
+with a fixed list of library paths. Only the opt-in module
+`clispec/program_note`, which writes the Executable Protocol Note of a
+program whose own command line is a clispec description and which the
+umbrella does not re-export, needs nim-exec-protocols;
+`tests/test_cs_m14_r12_program_note.nim` checks both. The dev shell sets
+`CLISPEC_EXEC_PROTOCOLS_PATH` to it, and `CLISPEC_ENTRYPOINTS_PATH` to
+nim-entrypoints, which one test builds programs with (`tests/deps.nim`
+finds both).
 
 ## Commands
 
@@ -89,6 +98,19 @@ library.
   walks the words with the parser's flag matching, `cliMatchFlagWord`), the
   `__complete` protocol (`cliCompletionReply`, `CliCompletionRequest`), the
   bash command-line reader and per-shell quoting.
+- `src/clispec/program_note.nim` (not re-exported by `clispec`; a program
+  imports `clispec/program_note`): `cliOwnCommandLine(T)`, which the main
+  module writes to name the program's own command line: it lists
+  `complete-request/1` in the program's one Executable Protocol Note
+  through nim-exec-protocols' registry (`addProgramProtocol`; the note is
+  nim-entrypoints' when it claimed it, else clispec writes it and refuses
+  an unanswered `--exec-protocol=<id>` with 64), in either order of the
+  statement and `import entrypoints`. `load` answers
+  `--exec-protocol=complete-request/1` (`CompleteRequestArgument` in
+  `completion.nim`, written out so the core imports no other package) as it
+  answers `__complete`.
+  `tests/test_cs_m14_r12_program_note.nim` builds programs and reads their
+  notes back with nim-exec-protocols' reader.
 - `src/clispec/completion_scripts.nim`: the Bash, Zsh, Fish and PowerShell
   scripts (`cliCompletionScript`). They stay thin: no knowledge of any
   command line, and nothing the program prints is evaluated.

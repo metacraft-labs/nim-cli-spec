@@ -3,10 +3,13 @@
 ## The README is the library's public documentation, so its examples must be
 ## real programs: each block is written to a temporary file and built and run
 ## with the compiler that built this test (``nim c -r``, isolated from user
-## and parent configuration, with ``src/`` on the path and nothing else:
-## clispec depends on no other package). The examples carry their own
-## ``assert``s, which run here. Invoking the compiler is the only
-## way to check that documentation code compiles, so nothing is mocked.
+## and parent configuration, with ``src/`` on the path and nothing else, so
+## each example also shows that clispec needs no other package). The one
+## exception is a block that imports ``clispec/program_note``, the opt-in
+## module that writes the Executable Protocol Note: it alone needs
+## nim-exec-protocols, which is added to its path. The examples carry their
+## own ``assert``s, which run here. Invoking the compiler is the only way to
+## check that documentation code compiles, so nothing is mocked.
 ##
 ## A block that cannot compile with clispec alone (an excerpt of a program
 ## that also needs another project, quoted as it really is) is preceded by
@@ -28,6 +31,7 @@
 ## they do not compile.
 
 import std/[os, osproc, strutils, tempfiles, unittest]
+import ./deps
 
 const
   testsDir = currentSourcePath().parentDir()
@@ -126,13 +130,22 @@ proc withoutMarkers(markdown: string): string =
       kept.add(line)
   kept.join("\n")
 
+proc usesNote(code: string): bool =
+  ## Whether a block imports ``clispec/program_note``, the one module of
+  ## clispec that needs another package (nim-exec-protocols).
+  "clispec/program_note" in code
+
 proc compileAndRun(dir: string; index: int; code: string):
     tuple[output: string, exitCode: int] =
-  ## Builds and runs one block in ``dir`` with clispec alone on the path.
+  ## Builds and runs one block in ``dir`` with clispec alone on the path,
+  ## and nim-exec-protocols too when the block imports the note module
+  ## (``usesNote``).
   let file = dir / ("readme_example_" & $index & ".nim")
   writeFile(file, code)
   var args = @[compilerExe(), "c", "-r", "--hints:off",
     "--skipParentCfg", "--skipUserCfg", "--path:" & srcDir]
+  if usesNote(code):
+    args.add("--path:" & execProtocolsSrc())
   args.add(["--nimcache:" & (dir / ("cache_" & $index)),
     "-o:" & (dir / ("readme_example_" & $index)), file])
   execCmdEx(quoteShellCommand(args))
@@ -160,6 +173,13 @@ suite "test_readme_examples":
     echo "README: ", checked, " nim blocks checked (any failure is shown ",
       "above), ", skipped, " skipped"
     check checked >= 4
+    # The note's example is checked too, with its dependency; every other
+    # block was built with clispec alone on the path.
+    var noteBlocks = 0
+    for b in blocks:
+      if b.skipReason.len == 0 and usesNote(b.code):
+        inc noteBlocks
+    check noteBlocks >= 1
     # Every marker was bound to a block (nimBlocks raises otherwise), so the
     # skipped count is the marker count; checked again here, where the
     # README's own count is printed.

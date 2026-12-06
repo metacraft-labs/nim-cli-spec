@@ -14,6 +14,13 @@
 ## ``clispec/completion_register`` writes and removes those files and the
 ## rc or profile blocks that load them.
 ##
+## This module and every module it re-exports need nothing beyond the
+## standard library. ``clispec/program_note`` (``cliOwnCommandLine``),
+## which names the description that is the program's own command line and
+## lists ``complete-request/1`` in the program's Executable Protocol Note,
+## needs nim-exec-protocols, so it is not re-exported here: a program that
+## writes the note imports it itself (``import clispec/program_note``).
+##
 ## Configuration files and the environment are not read here: confutils,
 ## instantiated over a clispec description, adds them as sources and
 ## delegates the command line to this library.

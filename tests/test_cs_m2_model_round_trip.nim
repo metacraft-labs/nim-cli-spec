@@ -78,16 +78,23 @@ proc paramNamed(cmd: PlainCliCommand; name: string): PlainCliParam =
       return param
   raise newException(KeyError, "no parameter " & name & " in " & $cmd.path)
 
-proc checkExpr(e: CliExpr; code: string; param: PlainCliParam) =
+# Templates, not procedures: `check` marks the running test as failed only
+# where it expands inside the test's body; in a procedure it sets the
+# process's exit code and the test still reads OK.
+template checkExpr(e: CliExpr; expected: string; param: PlainCliParam) =
   ## An expression is kept as its source text. Where it was written is not
   ## part of the model (test_dsl_model checks the positions the located
-  ## model records beside it).
-  discard param
-  check e.code == code
+  ## model records beside it). (A template parameter named like a field,
+  ## ``code``, would replace the field name in ``e.code``.)
+  block:
+    discard param
+    check e.code == expected
 
-proc checkUnset(e: CliExpr) =
-  check not e.isSet
-  check e.code == ""
+template checkUnset(e: CliExpr) =
+  block:
+    let expr = e
+    check not expr.isSet
+    check expr.code == ""
 
 macro evalCode(code: static string): untyped =
   ## How a generator turns a kept expression back into code.

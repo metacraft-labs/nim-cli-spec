@@ -199,13 +199,20 @@ proc usageError(argv: openArray[string]): ref CliUsageError =
     return e
   doAssert false, "no usage error for " & $argv
 
-proc checkStyled(styled, plain: string) =
+# Templates, not procedures: `check` marks the running test as failed only
+# where it expands inside the test's body; in a procedure it sets the
+# process's exit code and the test still reads OK.
+template checkStyled(styled, plain: string) =
   ## Styled: escape sequences, and the plain text once they are removed.
-  check "\e[" in styled
-  check cliStripStyles(styled) == plain
+  block:
+    let text = styled
+    check "\e[" in text
+    check cliStripStyles(text) == plain
 
-proc checkPlain(output: string) =
-  check "\e" notin output
+template checkPlain(output: string) =
+  block:
+    let text = output
+    check "\e" notin text
 
 when defined(windows):
   # Not a pass: these cases are not run here.

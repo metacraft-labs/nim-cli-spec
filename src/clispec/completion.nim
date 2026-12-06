@@ -80,7 +80,13 @@
 ## .. code-block::
 ##   <program> __complete <shell> <arguments...>
 ##
-## and prints what it writes to standard output. ``<shell>`` says how the
+## and prints what it writes to standard output. The same request is the
+## machine protocol ``complete-request/1`` of the Executable Protocol Note
+## (``clispec/program_note``), invoked with the first word
+## ``--exec-protocol=complete-request/1`` (``CompleteRequestArgument``):
+## ``load`` takes that word as a completion request too, wherever it takes
+## the completion word, and answers it with the same text.
+## ``CliOptions.disableCompletionEntry`` turns both words off. ``<shell>`` says how the
 ## arguments are given and how the answer is written:
 ##
 ## ============== ========================================= ===================================================
@@ -130,6 +136,20 @@ import ./[model, grammar, errors, parser, completers]
 
 export completers
 
+const CompleteRequestArgument* = "--exec-protocol=complete-request/1"
+  ## ``--exec-protocol=complete-request/1``: the first word that asks for
+  ## completion as the protocol ``complete-request/1``. ``load`` takes it as
+  ## it takes ``CliOptions.completionEntry``; a script that a tool generates
+  ## for a program whose note lists the protocol passes it as
+  ## ``completionEntry``.
+  ##
+  ## Written out rather than built from nim-exec-protocols'
+  ## ``execProtocolOptionPrefix`` and ``completeRequestProtocol``
+  ## (``exec_protocols/ids``), its source: clispec's core imports nothing
+  ## beyond the standard library, so a program that does not write the note
+  ## needs only clispec on its path. The program-note test checks that the
+  ## two spellings are equal.
+
 type
   CliShell* = enum
     ## The shells clispec writes completion scripts for.
@@ -139,7 +159,8 @@ type
     cshPowerShell = "powershell"
 
   CliCompletionRequest* = object of CliHelpRequest
-    ## The program was run as ``<program> __complete <shell> ...`` by a
+    ## The program was run as ``<program> __complete <shell> ...`` (or
+    ## ``<program> --exec-protocol=complete-request/1 <shell> ...``) by a
     ## completion script. ``text`` (inherited) is the answer to print to
     ## standard output; the program then exits 0.
     shell*: string
@@ -152,9 +173,13 @@ func cliCompletionEntry*(options: CliOptions): string =
 
 func cliIsCompletionRequest*(argv: openArray[string];
                              options = CliOptions()): bool =
-  ## Whether ``argv`` (without the program name) is a completion request.
+  ## Whether ``argv`` (without the program name) is a completion request:
+  ## its first word is the completion word (``cliCompletionEntry``) or
+  ## ``CompleteRequestArgument``, and ``disableCompletionEntry`` is not
+  ## set.
   not options.disableCompletionEntry and argv.len > 0 and
-    argv[0] == cliCompletionEntry(options)
+    (argv[0] == cliCompletionEntry(options) or
+     argv[0] == CompleteRequestArgument)
 
 func cliParseShell*(name: string; shell: var CliShell): bool =
   ## Reads a shell name (``bash``, ``zsh``, ``fish``, ``powershell``; ``pwsh``
