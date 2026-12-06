@@ -145,7 +145,15 @@
 ## hand-back written; every other script, an older one included, gets the
 ## candidates, so it never shows the hand-back as a candidate. A program
 ## that forwards ``__complete`` to another executable passes the variable
-## on with its environment. The answer is:
+## on with its environment. A program that instead reads another
+## program's answer to combine it with its own is not a script: it removes
+## the variable from that program's environment, so the answer is
+## candidates, or treats an answer whose first line starts with
+## ``cliCompletionHandBackMark`` as a hand-back and returns it whole, never
+## merged. The variable is in the environment of everything the program
+## runs while it answers, a completer's subprocess included, so a
+## completer that asks another clispec program for candidates does the
+## same. The answer is:
 ##
 ## .. code-block::
 ##   <TAB><TAB>command<TAB><resume>
@@ -159,9 +167,16 @@
 ## the first word after the program name); for ``bash``, the byte offset in
 ## the command line the request carries at which that word starts. A word
 ## of ``command`` that is empty or holds a line break or a tab cannot be
-## written, and the candidates are answered instead. PowerShell's script
-## announces nothing (``clispec/completion_scripts`` says what each shell's
-## script does with the answer).
+## written, and the candidates are answered instead. Nor can a hand-back
+## that does not shorten the line: ``command`` holds at most ``resume``
+## words, so the handed-back line has fewer words than the line the
+## request carried, the program name counted. The engine's own answers
+## always do; one that ``cliHandBack`` builds otherwise is answered with
+## the candidates. A program may hand back to one that hands back in turn
+## (``tool exec -- tool exec -- git``), and as every step shortens the
+## line, the chain ends. PowerShell's script announces nothing
+## (``clispec/completion_scripts`` says what each shell's script does with
+## the answer).
 ##
 ## A program that answers completion for some command lines itself builds
 ## a hand-back with ``cliHandBack`` and writes it with
@@ -267,7 +282,10 @@ func cliHandBack*(command: openArray[string]; resume: int;
   ## A hand-back answer: complete the rest of the line as the command line
   ## ``command`` followed by the words from index ``resume`` on (the words
   ## without the program name). ``fallback`` is what a script that cannot
-  ## hand back is answered instead. For a program that answers completion
+  ## hand back is answered instead, and also what is answered when the
+  ## hand-back would not shorten the line (``command.len > resume``: a
+  ## program handing a line back to itself unchanged would otherwise be
+  ## asked again forever). For a program that answers completion
   ## for some words itself, with ``cliCompletionRequestWords`` and
   ## ``cliCompletionAnswerText``.
   CliCompletionAnswer(candidates: @fallback, handBack: true,
@@ -998,10 +1016,17 @@ const cliCompletionHandBackMark* = "\t\tcommand\t"
 
 func handBackText(r: CompletionRequest; answer: CliCompletionAnswer): string =
   ## The hand-back answer for ``r``, or empty when it cannot be written:
-  ## a word of ``command`` that is empty or holds a line break or a tab, or
-  ## a ``resume`` outside the words.
+  ## a word of ``command`` that is empty or holds a line break or a tab, a
+  ## ``resume`` outside the words, or a line that would not be shorter.
   if answer.resume < 0 or answer.resume > max(0, r.words.high) or
       r.shell == cshPowerShell:
+    return ""
+  # The handed-back line is ``command`` and the words from ``resume`` on;
+  # the request's line is the program name and every word. Each hand-back
+  # must remove at least one word, so a chain of them (a script calling
+  # the shell's completion, which calls a script that hands back again)
+  # always ends.
+  if answer.command.len > answer.resume:
     return ""
   for word in answer.command:
     if word.len == 0 or not lineSafe(word):

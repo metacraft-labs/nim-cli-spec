@@ -12,7 +12,7 @@
 ## ``e2e_cs_m8d_shell_hand_back``'s. Nothing is mocked: the requests are
 ## the arguments real scripts pass.
 
-import std/[base64, json, os, unittest]
+import std/[base64, json, os, strutils, unittest]
 
 import clispec
 import ./fixtures/cs_m8d_hand_back/hbk
@@ -126,6 +126,22 @@ suite "test_cs_m8d_command_hand_back":
     check Hbk.completionReply(req, features = {ccfCommand}) ==
       "record\trecord\tRecord a program\n"
 
+  test "no candidate line can be read as a hand-back":
+    # A completer value or description holding the marker: a value with a
+    # tab or line break is never written, and a description's are spaces,
+    # so no line of candidates starts with two tabs in any shell.
+    let tricky = @[CliCompletion(value: "\t\tcommand\t0"),
+      CliCompletion(value: "", description: "\tcommand\t0"),
+      CliCompletion(value: "x\n\t\tcommand\t0")]
+    for shell in ["zsh", "fish"]:
+      let text = cliCompletionAnswerText(@[shell, "a"],
+        CliCompletionAnswer(candidates: tricky), {ccfCommand})
+      check text == "\t command 0\n"
+      check not text.startsWith("\t\t")
+    let bash = cliCompletionAnswerText(@["bash", " \t\n", "p a"],
+      CliCompletionAnswer(candidates: tricky), {ccfCommand})
+    check '\t' notin bash
+
   test "a command word that cannot be written falls back to candidates":
     check Hbk.completionReply(@["zsh", "record", "a\tb", "--", ""],
       features = {ccfCommand}) == ""
@@ -160,6 +176,24 @@ suite "test_cs_m8d_command_hand_back":
     # A resume point past the last word cannot be written: the fallback.
     check cliCompletionAnswerText(@["zsh", "a", "b"], answer, {ccfCommand}) ==
       "yes\n"
+    # A hand-back that would not shorten the line (a program handing a
+    # line back to itself unchanged, asked again forever) is answered with
+    # the fallback, in every shell; one word shorter is written.
+    let same = cliHandBack(["launch"], 0,
+      fallback = [CliCompletion(value: "yes")])
+    check cliCompletionAnswerText(@["zsh", "x", "y"], same, {ccfCommand}) ==
+      "yes\n"
+    check cliCompletionAnswerText(@["fish", "x", "y"], same, {ccfCommand}) ==
+      "yes\n"
+    check cliCompletionAnswerText(@["bash", " ", "launch x y"], same,
+      {ccfCommand}) == "yes\n"
+    let longer = cliHandBack(["a", "b", "c"], 2,
+      fallback = [CliCompletion(value: "yes")])
+    check cliCompletionAnswerText(@["zsh", "x", "y", "z"], longer,
+      {ccfCommand}) == "yes\n"
+    let shorter = cliHandBack(["a", "b"], 2)
+    check cliCompletionAnswerText(@["zsh", "x", "y", "z"], shorter,
+      {ccfCommand}) == mark & "2\na\nb\n"
     var pw = @["powershell"]
     for w in ["a", "ü"]:
       pw.add(":" & encode(w))

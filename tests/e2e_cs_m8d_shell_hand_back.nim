@@ -23,6 +23,13 @@
 ##   working directory). A program word with a non-ASCII letter before it
 ##   checks that bash's script finds the word by its byte offset.
 ##
+## The line itself, in every POSIX leg: the cursor in the middle of the
+## line, runs of spaces, a file name with a space, a hand-back to a program
+## that hands back in turn, a command word with a space, and shell syntax
+## (``$(...)``, backticks, ``;``) in quoted words, in the command word and
+## in the command's own words, which must reach the inner completion as
+## text: no file the syntax would create may exist after the leg.
+##
 ## Negative controls, per shell: before any script is loaded the same
 ## keystrokes complete nothing; and a script that does not announce the
 ## hand-back (the generated one with its ``CLISPEC_COMPLETION_FEATURES``
@@ -91,6 +98,35 @@ const
       expected: "ARGV:<exec><-q><--><nocomp><hb-file.txt> OK"),
     Case(typed: "hbk record --out=t.trace über -- hb-fi",
       expected: "ARGV:<record><--out=t.trace><über><--><hb-file.txt> OK"),
+  ]
+  lineCases = [
+    # The cursor in the middle of the line (five Ctrl-B): the word before
+    # it completes and the words after it stay.
+    Case(typed: "hbk exec -- git checko main\x02\x02\x02\x02\x02",
+      expected: "ARGV:<exec><--><git><checkout><main> OK"),
+    # Runs of spaces between the words.
+    Case(typed: "hbk  exec  --   nocomp   hb-fi",
+      expected: "ARGV:<exec><--><nocomp><hb-file.txt> OK"),
+    # A file name with a space, quoted by the shell's own completion.
+    Case(typed: "hbk exec -- nocomp hb-sp",
+      expected: "ARGV:<exec><--><nocomp><hb-sp ace.txt> OK"),
+    # A hand-back to a program that hands back in turn.
+    Case(typed: "hbk exec -- hbk record git -- checko",
+      expected: "ARGV:<exec><--><hbk><record><git><--><checkout> OK"),
+    # A command word with a space, which the script quotes again.
+    Case(typed: "hbk record 'my app' -- hb-fi",
+      expected: "ARGV:<record><my app><--><hb-file.txt> OK"),
+    # Shell syntax in a quoted word reaches the inner completion as text
+    # and never runs (`checkNothingRan`): in the command word, which the
+    # script quotes for the shell itself, and in the command's own words.
+    Case(typed: "hbk record '$(touch pwned-1)' -- hb-fi",
+      expected: "ARGV:<record><$(touch pwned-1)><--><hb-file.txt> OK"),
+    Case(typed: "hbk record 'x;touch pwned-2' -- hb-fi",
+      expected: "ARGV:<record><x;touch pwned-2><--><hb-file.txt> OK"),
+    Case(typed: "hbk record '`touch pwned-3`' -- hb-fi",
+      expected: "ARGV:<record><`touch pwned-3`><--><hb-file.txt> OK"),
+    Case(typed: "hbk exec -- nocomp '$(touch pwned-4)' hb-fi",
+      expected: "ARGV:<exec><--><nocomp><$(touch pwned-4)><hb-file.txt> OK"),
   ]
   functionCase = Case(typed: "hbk exec -- hbtool al",
     expected: "ARGV:<exec><--><hbtool><alpha> OK")
@@ -192,6 +228,12 @@ when not defined(windows):
       checkpoint(s.name & ": " & o.label & " -> " & o.got)
       check o.got == o.expected
 
+  template checkNothingRan(s: Session) =
+    ## No word of ``lineCases`` was run as a command by the completion.
+    for kind, path in walkDir(scratch / "work"):
+      checkpoint(s.name & ": " & path)
+      check not path.extractFilename.startsWith("pwned-")
+
 const
   posixPath = "export PATH=\"$CLISPEC_E2E_PATH\""
   fishPath = "set -gx PATH (string split -- : $CLISPEC_E2E_PATH)"
@@ -248,6 +290,7 @@ suite "e2e_cs_m8d_shell_hand_back":
       doAssert code == 0, "the fixture does not compile:\n" & output
       discard shellEnv()   # creates the scratch directories
       writeFile(scratch / "work" / "hb-file.txt", "")
+      writeFile(scratch / "work" / "hb-sp ace.txt", "")
 
   test "bash with bash-completion":
     when defined(windows):
@@ -271,7 +314,8 @@ suite "e2e_cs_m8d_shell_hand_back":
             "source " & quoteShell(bashCompletion) & "; source " &
               quoteShell(old),
             "source " & quoteShell(script), posixReady,
-            @gitCases & @otherCases, 30_000))
+            @gitCases & @otherCases & @lineCases, 30_000))
+          s.checkNothingRan()
         finally:
           checkpoint(s.transcript)
           s.stop()
@@ -289,7 +333,7 @@ suite "e2e_cs_m8d_shell_hand_back":
         let script = scratch / "hbk.bash"
         let old = scratch / "hbk-old.bash"
         writeScripts("bash", script, old)
-        var cases = @otherCases & @[functionCase]
+        var cases = @otherCases & @lineCases & @[functionCase]
         var setup = "_hbtool() { COMPREPLY=($(compgen -W 'alpha beta' " &
           "-- \"$2\")); }; complete -F _hbtool hbtool; source " &
           quoteShell(script)
@@ -309,6 +353,7 @@ suite "e2e_cs_m8d_shell_hand_back":
               "echo no-bash-''completion; " & setup, posixReady, cases,
             30_000))
           check "no-bash-completion" in s.output
+          s.checkNothingRan()
         finally:
           checkpoint(s.transcript)
           s.stop()
@@ -331,7 +376,8 @@ suite "e2e_cs_m8d_shell_hand_back":
             "autoload -U compinit && compinit -u -D && source " &
               quoteShell(old),
             "source " & quoteShell(script), posixReady,
-            @gitCases & @otherCases, 30_000))
+            @gitCases & @otherCases & @lineCases, 30_000))
+          s.checkNothingRan()
         finally:
           checkpoint(s.transcript)
           s.stop()
@@ -353,7 +399,8 @@ suite "e2e_cs_m8d_shell_hand_back":
         try:
           s.checkOutcomes(s.runLeg(fishPath, "source " & quoteShell(old),
             "source " & quoteShell(script), posixReady,
-            @gitCases & @otherCases, 40_000))
+            @gitCases & @otherCases & @lineCases, 40_000))
+          s.checkNothingRan()
         finally:
           checkpoint(s.transcript)
           s.stop()

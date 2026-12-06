@@ -2086,6 +2086,15 @@ positional `"completeAs": "command"`, or `"completeAs": "argumentsOf"` with
 positional, or `argumentsOf` naming anything but another one-word
 positional of the same command, is a compile error.
 
+A hand-back always shortens the line (the engine's own do; one built with
+`cliHandBack` that would not is answered with its fallback), so a program
+may hand back to a program that hands back in turn and the chain ends. A
+program that reads another program's completion answer to combine it with
+its own removes `CLISPEC_COMPLETION_FEATURES` from that program's
+environment, or returns an answer that starts with
+`cliCompletionHandBackMark` whole; otherwise the hand-back would be shown
+as a candidate.
+
 **The scripts.** `Tool.completionScript(shell)` (or
 `cliCompletionScript(shell, program)`) returns the script for `cshBash`,
 `cshZsh`, `cshFish` or `cshPowerShell`, with the program name filled in. A
