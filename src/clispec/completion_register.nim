@@ -387,18 +387,22 @@ proc cliWindowsDocumentsDir*(): string =
 
 proc cliCompletionRegistration*(program: string; scope: CliInstallScope;
     script: proc (shell: CliShell): string {.closure.} = nil;
-    prefix = ""): CliCompletionRegistration =
+    prefix = ""; systemRoot = ""): CliCompletionRegistration =
   ## A registration for ``program`` filled from the running process: the
   ## per-user locations from its environment (``cliInstallEnv``; on Windows
   ## the Documents folder from the system), the shells on its ``PATH`` (and,
   ## system-wide, in ``/etc/shells``), the platform, whether bash-completion
   ## is installed, the user's name, and for ``cisSystem`` the local
   ## administrator's family (``cpfWindows`` on Windows, where ``prefix``
-  ## must be given).
+  ## must be given). ``systemRoot`` is ``CliCompletionRegistration``'s own
+  ## field of that name, passed through so a caller's ``cisSystem``
+  ## registration can be exercised under a test root (the real shells found
+  ## on ``PATH``, their ``$PSHOME`` re-rooted) without touching the machine.
   let windows = defined(windows)
   let macos = defined(macosx)
   result = CliCompletionRegistration(program: program, scope: scope,
-    windows: windows, macos: macos, prefix: prefix, script: script)
+    windows: windows, macos: macos, prefix: prefix, script: script,
+    systemRoot: systemRoot)
   result.env = cliInstallEnv(proc (n: string): string = getEnv(n),
     cliWindowsDocumentsDir())
   result.shells = cliDetectShells(getEnv("PATH"),
@@ -572,7 +576,21 @@ proc requireUnderRoot(root, path: string) =
   if root.len == 0:
     return
   proc real(p: string): string =
-    try: expandFilename(p) except OSError: absolutePath(p)
+    # ``expandFilename`` alone does not follow a directory symlink on
+    # Windows (it does on POSIX, via realpath): walk the chain by hand
+    # first, as ``rcWritePath`` does for a file.
+    var path = try: absolutePath(p) except OSError: p
+    const maxLinks = 40   # Linux's own limit (path_resolution(7))
+    var links = 0
+    while symlinkExists(path):
+      inc links
+      if links > maxLinks:
+        break
+      var target = expandSymlink(path)
+      if not target.isAbsolute:
+        target = parentDir(path) / target
+      path = normalizedPath(target)
+    try: expandFilename(path) except OSError: path
   let r = real(root)
   var probe = absolutePath(path)
   while not (fileExists(probe) or dirExists(probe)):
