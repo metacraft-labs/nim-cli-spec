@@ -146,8 +146,14 @@
 ## itself) and every earlier positional of the command has its
 ## word (``record ./app -- a`` and ``record -- ./app a`` hand back ``a``;
 ## ``record ./app a`` does not, since a word before ``--`` may be followed
-## by more of this program's own flags). The candidates the answer also
-## carries are the positional's own values, as before.
+## by more of this program's own flags). Only a ``--`` walked in the
+## command that declares the positional counts, not one before its
+## subcommand word (``tool -- record ./app a`` hands nothing back). The
+## words such a positional took before the ``--`` are run as the start of
+## the same command line, so ``command`` holds them too, after the command
+## word: ``record git commit -- --am`` hands back ``git commit`` (for
+## ``completeAs = command`` they are all of ``command``). The candidates
+## the answer also carries are the positional's own values, as before.
 ##
 ## A script announces that it understands this answer by setting
 ## ``CLISPEC_COMPLETION_FEATURES`` to a space-separated list holding
@@ -534,6 +540,12 @@ proc walk(g: CliGrammar; words: openArray[string];
           let child = cliChildNamed(g, result.node, word)
           if child >= 0:
             enter(g, result, child)
+            # A ``--`` walked before a subcommand word is not where the
+            # subcommand's line is split: a program that splits its line at
+            # ``--`` itself (``loneDashesAreFlags``) does so only in the
+            # command that declares the hand-back, so only a ``--`` walked
+            # there hands its words back (``restStarts``).
+            result.dashDash = false
             continue
         if cmd.callChild >= 0:
           enter(g, result, cmd.callChild)
@@ -743,19 +755,36 @@ proc cliCompleteAnswer*(g: CliGrammar; completers: openArray[CliCompleter];
     return
   let restFrom = if w.rest >= 0: w.restFrom else: at
   let p = g.params[rest]
+  # The words the positional itself took before the point the hand-back
+  # starts at. Only a ``repeated`` positional has any: it is handed back
+  # past a ``--`` only, and the words it took before that ``--`` are run as
+  # the start of the same command line (``tool record git commit -- --am``
+  # runs ``git commit --am``), so they go into ``command``, the first with
+  # its ``~`` expanded when it is the command word. A ``rest`` positional
+  # hands back from its first word and an ``afterSeparator`` one takes no
+  # word before ``--``, so for them this is empty.
+  var own: seq[string] = @[]
+  for (id, word) in w.filled:
+    if id == rest:
+      own.add(if own.len == 0 and p.completeAs == ccaCommand:
+                expandLeadingTilde(word)
+              else: word)
   case p.completeAs
   of ccaValues:
     discard
   of ccaCommand:
     result.handBack = true
     result.resume = restFrom
+    # A ``repeated`` positional's own words before ``--`` are the start of
+    # the command line (``own``), its first word the command.
+    result.command = own
   of ccaArgumentsOf:
     # The command is the word the named positional took; before it has
     # one there is nothing to hand back to.
     for (id, word) in w.filled:
       if id == p.completeAsOf:
         result.handBack = true
-        result.command = @[expandLeadingTilde(word)]
+        result.command = @[expandLeadingTilde(word)] & own
         result.resume = restFrom
         break
 

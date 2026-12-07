@@ -2030,9 +2030,12 @@ another positional of the same command names). A `repeated` positional can
 say so too, for its words after `--` only: before a `--` its words are
 still this program's own, which a flag may follow, so `tool trace <program>
 [<args>...] [-- <args>...]` keeps accepting what it accepted and hands back
-only what follows `--` (the first `--` that is no flag's value, also
-under `parsing loneDashesAreFlags`, for a program that splits its line
-at `--` itself). The command word `argumentsOf` hands back has a
+only what follows `--` (the first `--` that is no flag's value and that
+comes after the subcommand's own word, also under `parsing
+loneDashesAreFlags`, for a program that splits its line at `--` itself).
+The words the positional took before `--` start the handed-back command
+line, after the command word, as the program runs them: `tool trace git
+commit -- --am` completes `git commit --am`. The command word has a
 leading `~` expanded, as the shell expands it before it runs the line.
 Completion inside those words then answers with a _hand-back_: complete the
 rest of the line as that command line. The program runs nothing; the script gives the line to
@@ -2075,7 +2078,8 @@ assert b.handBack and b.command == @["./app"] and b.resume == 3
 # Before `--` the program's own words complete as usual.
 assert not Runner.completeAnswer(@["exec", "-"]).handBack
 # A `repeated` positional: its words after `--` only.
-assert Runner.completeAnswer(@["trace", "./app", "a", "--", "--v"]).resume == 4
+let c = Runner.completeAnswer(@["trace", "./app", "a", "--", "--v"])
+assert c.command == @["./app", "a"] and c.resume == 4
 assert not Runner.completeAnswer(@["trace", "./app", "a"]).handBack
 
 # Only a script that says it understands the answer gets it; any other
@@ -2199,7 +2203,10 @@ temporary file renamed over it, re-read just before the rename so an edit
 made meanwhile is not lost). An rc file that is a symlink is written through
 to the file at the end of its chain of links, so no link is replaced by a
 file; a chain that leads into the Nix store, ends at a read-only file or ends
-at nothing is refused. PowerShell profiles keep their encoding
+at nothing is refused, and so is a file in the store, also one reached
+through a directory that links into it (a whole `~/.config/fish` linked by
+Home Manager); `cliRegisterManagedElsewhere` tells those store refusals,
+another tool's configuration, from the others. PowerShell profiles keep their encoding
 (UTF-16, UTF-8 with a byte-order mark, ASCII). Per user, a shell whose
 script a package already installed system-wide gets nothing. The
 single-target operations (`cliEnsureCompletionFile`,

@@ -30,6 +30,14 @@ cliProgram(Ldk, "ldk"):
     pos args is seq[string], repeated = true, required = false,
       completeAs = argumentsOf(program)
 
+# A `repeated` positional declared `completeAs = command`: its words before
+# `--` are the whole command line handed back, the first the command.
+cliProgram(Rcm, "rcm"):
+  subcmd "exec", help = "Run a command":
+    boolFlag quiet is bool, short = 'q', help = "Say less"
+    pos command is seq[string], repeated = true, required = false,
+      completeAs = command
+
 proc values(cs: seq[CliCompletion]): seq[string] =
   for c in cs:
     result.add c.value
@@ -93,11 +101,23 @@ suite "test_cs_m8d_command_hand_back":
     check a.handBack
     check a.command == @["./app"]
     check a.resume == 5
-    # Words before `--` filled the positional: still only the words after.
+    # Words before `--` filled the positional: they start the handed-back
+    # command line, after the program, as the program runs them
+    # (`capture git commit -- --am` runs `git commit --am`); the words
+    # after `--` follow from `resume`.
     a = Hbk.completeAnswer(@["capture", "./app", "a", "b", "--", "c"])
     check a.handBack
-    check a.command == @["./app"]
+    check a.command == @["./app", "a", "b"]
     check a.resume == 5
+    a = Hbk.completeAnswer(@["capture", "git", "commit", "--", "--am"])
+    check a.handBack and a.command == @["git", "commit"] and a.resume == 4
+    # A flag between them is the program's own, not part of the line.
+    a = Hbk.completeAnswer(@["capture", "git", "--out", "t", "commit", "--",
+      ""])
+    check a.handBack and a.command == @["git", "commit"] and a.resume == 6
+    # Only the program's word has `~` expanded.
+    a = Hbk.completeAnswer(@["capture", "./app", "~/x", "--", ""])
+    check a.command == @["./app", "~/x"]
     # An empty word right after `--`.
     a = Hbk.completeAnswer(@["capture", "./app", "--", ""])
     check a.handBack and a.resume == 3
@@ -122,6 +142,9 @@ suite "test_cs_m8d_command_hand_back":
       features = {ccfCommand})
     check own.startsWith("--out\tWhere the capture goes\n")
     check not own.startsWith(mark)
+    # The words before `--` on the wire, one per line after the program.
+    check Hbk.completionReply(@["zsh", "capture", "git", "commit", "--",
+      "--am"], features = {ccfCommand}) == mark & "4\ngit\ncommit\n"
 
   test "under loneDashesAreFlags, a repeated positional's words after --":
     var a = Ldk.completeAnswer(@["capture", "./app", "--", "--v"])
@@ -139,6 +162,36 @@ suite "test_cs_m8d_command_hand_back":
     a = Ldk.completeAnswer(@["capture", "./app", "--o"])
     check not a.handBack
     check "--out" in values(a.candidates)
+    # The positional's words before `--` start the line here too.
+    a = Ldk.completeAnswer(@["capture", "git", "commit", "--", "--am"])
+    check a.handBack and a.command == @["git", "commit"] and a.resume == 4
+
+  test "under loneDashesAreFlags, a -- before the subcommand word is not the point":
+    # `ldk -- capture ./app x`: the program splits only the subcommand's
+    # own line, so this `--` hands nothing back.
+    var a = Ldk.completeAnswer(@["--", "capture", "./app", "x"])
+    check not a.handBack
+    a = Ldk.completeAnswer(@["--", "capture", "./app", "--o"])
+    check not a.handBack
+    check "--out" in values(a.candidates)
+    # Positive control: a `--` after the subcommand word still is.
+    a = Ldk.completeAnswer(@["--", "capture", "./app", "--", "x"])
+    check a.handBack and a.command == @["./app"] and a.resume == 4
+
+  test "a repeated completeAs = command positional: its words before -- lead":
+    var a = Rcm.completeAnswer(@["exec", "git", "commit", "--", "--am"])
+    check a.handBack and a.command == @["git", "commit"] and a.resume == 4
+    # The command word has `~` expanded; the words after it are kept.
+    let home = getHomeDir().strip(leading = false, chars = {'/', '\\'})
+    a = Rcm.completeAnswer(@["exec", "~/bin/x", "~/y", "--", ""])
+    check a.command == @[home & "/bin/x", "~/y"]
+    # The command right after `--`: nothing before it.
+    a = Rcm.completeAnswer(@["exec", "-q", "--", "git", "che"])
+    check a.handBack and a.command.len == 0 and a.resume == 3
+    # Negative control: before `--`, the program's own words and flags.
+    a = Rcm.completeAnswer(@["exec", "git", "-"])
+    check not a.handBack
+    check "--quiet" in values(a.candidates)
 
   test "argumentsOf hands back the command word with ~ expanded":
     let home = getHomeDir().strip(leading = false, chars = {'/', '\\'})
