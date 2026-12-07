@@ -505,8 +505,9 @@ const managedElsewhere =
 
 func cliRegisterManagedElsewhere*(e: CliRegisterEntry): bool =
   ## Whether ``e`` was refused because its file is produced by another
-  ## tool's configuration (a symlink into the Nix store, or a file in it:
-  ## Home Manager, a dotfiles manager), so the file itself must not be
+  ## tool's configuration (a symlink into the Nix store, a file in it, or a
+  ## file below a directory that links into it: Home Manager, a dotfiles
+  ## manager), so the file itself must not be
   ## edited. A program that tells the user how to load completion by hand
   ## then points at that configuration, not at the file.
   e.outcome == crRefusedForeign and managedElsewhere in e.detail
@@ -521,6 +522,22 @@ proc writableFile(path: string): bool =
   else:
     access(path.cstring, W_OK) == 0
 
+proc resolvedThroughLinks(path: string): string =
+  ## ``path`` with its nearest existing part resolved (``expandFilename``:
+  ## every symlink on it followed, on POSIX) and the missing rest appended
+  ## as written; ``path`` itself when nothing of it can be resolved.
+  var probe = path
+  var tail: seq[string] = @[]
+  while not (fileExists(probe) or dirExists(probe)):
+    let parent = parentDir(probe)
+    if parent.len == 0 or parent == probe:
+      return path
+    tail.insert(extractFilename(probe), 0)
+    probe = parent
+  result = try: expandFilename(probe) except OSError: return path
+  for part in tail:
+    result = result / part
+
 proc rcWritePath(path: string; root = ""): string =
   ## The file to edit for a block in ``path``: ``path``, or the file at the
   ## end of the chain of symlinks starting at ``path``. Every link of the
@@ -529,9 +546,14 @@ proc rcWritePath(path: string; root = ""): string =
   ## a link a dotfiles manager keeps, which links to the real file). Raises
   ## ``CliRegisterError`` for a chain with a link into the Nix store (unless
   ## ``root``, a test root, is what puts it there), one that ends at a file
-  ## that is not writable, or one that ends at nothing.
+  ## that is not writable, or one that ends at nothing, and for a path that
+  ## is in the store as written or through a linked directory above it.
+  let realRoot =
+    if root.len == 0: ""
+    else: (try: expandFilename(root) except OSError: root)
   proc storeOwned(p: string): bool =
     if root.len > 0 and p.startsWith(root): inNixStore(root)
+    elif realRoot.len > 0 and p.startsWith(realRoot): inNixStore(realRoot)
     else: inNixStore(p)
   if symlinkExists(path):
     const maxLinks = 40   # Linux's own limit on links followed (path_resolution(7))
@@ -575,6 +597,17 @@ proc rcWritePath(path: string; root = ""): string =
     raise newException(CliRegisterError, path &
       " is in the Nix store, " & managedElsewhere & "; add the block to " &
       "the configuration that produces it instead")
+  # A directory above the file may be the link into the store (Home
+  # Manager can link a whole ``~/.config/fish``): the path itself is then
+  # neither a symlink nor in the store, but its file is. So the nearest
+  # existing part of the path is resolved, every directory link followed
+  # (``expandFilename`` is realpath(3) on POSIX), and judged again.
+  let resolved = resolvedThroughLinks(path)
+  if resolved != path and storeOwned(resolved):
+    raise newException(CliRegisterError, path &
+      " is in the Nix store through a linked directory (" & resolved &
+      "), " & managedElsewhere & "; add the block to the configuration " &
+      "that produces it instead")
   if fileExists(path) and not writableFile(path):
     raise newException(CliRegisterError, path &
       " is read-only; add the block to the file it is generated from " &

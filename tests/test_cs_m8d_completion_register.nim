@@ -252,6 +252,49 @@ suite "test_cs_m8d_completion_register":
     check not cliRegisterManagedElsewhere(CliRegisterEntry(outcome: crFailed,
       detail: "managed by another tool (Home Manager, a dotfiles manager)"))
 
+  test "a file under a directory that links into the Nix store is another tool's":
+    when defined(windows):
+      skip()
+    else:
+      # Home Manager can link a whole directory, `~/.config/fish ->
+      # /nix/store/...-hm-fish/`: neither the file nor its path is then a
+      # symlink or in the store as written, yet the file is the store's.
+      let h = fresh("store-dir")
+      let storeDir = h / "nix" / "store" / "abc-hm-fish"
+      createDir(storeDir)
+      writeFile(storeDir / "config.fish", "# generated\n")
+      setFilePermissions(storeDir / "config.fish", {fpUserRead})
+      createDir(h / ".config")
+      createSymlink(storeDir, h / ".config" / "fish")
+      # The completion file (its directory missing below the link) and an
+      # rc block in the linked file: both refused as another tool's.
+      let file = cliEnsureCompletionFile(
+        h / ".config" / "fish" / "completions" / "ct.fish", "x", cshFish, "ct")
+      checkpoint(file.detail)
+      check file.outcome == crRefusedForeign
+      check cliRegisterManagedElsewhere(CliRegisterEntry(
+        outcome: file.outcome, detail: file.detail))
+      let rc = cliEnsureProfileBlock(h / ".config" / "fish" / "config.fish",
+        "clispec-completion:ct", "echo")
+      checkpoint(rc.detail)
+      check rc.outcome == crRefusedForeign
+      check cliRegisterManagedElsewhere(CliRegisterEntry(
+        outcome: rc.outcome, detail: rc.detail))
+      check readFile(storeDir / "config.fish") == "# generated\n"
+      check not dirExists(storeDir / "completions")
+      # Negative control: the same layout with the directory linked
+      # somewhere outside a store is written through, not refused.
+      let o = fresh("plain-dir")
+      createDir(o / "dotfiles" / "fish")
+      createDir(o / ".config")
+      createSymlink(o / "dotfiles" / "fish", o / ".config" / "fish")
+      let plain = cliEnsureProfileBlock(o / ".config" / "fish" / "config.fish",
+        "clispec-completion:ct", "echo")
+      checkpoint(plain.detail)
+      check plain.outcome == crInstalled
+      check "clispec-completion:ct" in readFile(o / "dotfiles" / "fish" /
+        "config.fish")
+
   test "a chain of rc symlinks is written through to its end; a dangling one is refused":
     # ~/.bashrc -> a link a dotfiles manager keeps (relative) -> the real
     # file: every link stays a link, and the block goes in the real file.

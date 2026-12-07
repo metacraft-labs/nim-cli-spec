@@ -96,6 +96,11 @@ const
       expected: "ARGV:<capture><git><--><checkout> OK"),
     Case(typed: "hbk capture -- git checko",
       expected: "ARGV:<capture><--><git><checkout> OK"),
+    # The positional's words before `--` start the handed-back line, as the
+    # program runs it: git completes `commit`'s `--amend`, not a top-level
+    # option (`git --am` completes nothing).
+    Case(typed: "hbk capture git commit -- --am",
+      expected: "ARGV:<capture><git><commit><--><--amend> OK"),
   ]
   otherCases = [
     Case(typed: "hbk exec -- hbk rec",
