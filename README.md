@@ -2026,9 +2026,16 @@ completes (git with its own script, another clispec program, a program with
 no completion at all), so a `rest` or `afterSeparator` positional can say
 so: `completeAs = command` (its first word is the command) or `completeAs =
 argumentsOf(<positional>)` (its words are the arguments of the command
-another positional of the same command names). Completion inside those
-words then answers with a _hand-back_: complete the rest of the line as
-that command line. The program runs nothing; the script gives the line to
+another positional of the same command names). A `repeated` positional can
+say so too, for its words after `--` only: before a `--` its words are
+still this program's own, which a flag may follow, so `tool trace <program>
+[<args>...] [-- <args>...]` keeps accepting what it accepted and hands back
+only what follows `--` (the first `--` that is no flag's value, also
+under `parsing loneDashesAreFlags`, for a program that splits its line
+at `--` itself). The command word `argumentsOf` hands back has a
+leading `~` expanded, as the shell expands it before it runs the line.
+Completion inside those words then answers with a _hand-back_: complete the
+rest of the line as that command line. The program runs nothing; the script gives the line to
 the shell's own completion:
 
 - Bash: bash-completion's `_comp_command_offset` (`_command_offset` in
@@ -2053,6 +2060,10 @@ cliProgram(Runner, "runner"):
     pos program is string
     pos args is seq[string], afterSeparator = true, required = false,
       completeAs = argumentsOf(program)
+  subcmd "trace", help = "Trace a program":
+    pos program is string
+    pos args is seq[string], repeated = true, required = false,
+      completeAs = argumentsOf(program)
 
 # In the command's words: the line from word 2 on (`git che`) is a command
 # line of its own.
@@ -2063,6 +2074,9 @@ let b = Runner.completeAnswer(@["record", "./app", "--", "--v"])
 assert b.handBack and b.command == @["./app"] and b.resume == 3
 # Before `--` the program's own words complete as usual.
 assert not Runner.completeAnswer(@["exec", "-"]).handBack
+# A `repeated` positional: its words after `--` only.
+assert Runner.completeAnswer(@["trace", "./app", "a", "--", "--v"]).resume == 4
+assert not Runner.completeAnswer(@["trace", "./app", "a"]).handBack
 
 # Only a script that says it understands the answer gets it; any other
 # script, an older one among them, gets the candidates (here none).
@@ -2082,9 +2096,11 @@ line, unquoted. A program that answers some command lines itself (a
 launcher that routes by command word) uses `cliCompletionRequestWords`,
 `cliHandBack` and `cliCompletionAnswerText`. The help JSON marks such a
 positional `"completeAs": "command"`, or `"completeAs": "argumentsOf"` with
-`"completeAsOf"`. `completeAs` on anything but a `rest` or `afterSeparator`
-positional, or `argumentsOf` naming anything but another one-word
-positional of the same command, is a compile error.
+`"completeAsOf"`. `completeAs` on anything but a `rest`, `afterSeparator`
+or `repeated` positional, on a `repeated` one of a command that also has a
+`rest` or `afterSeparator` positional (which takes the words after `--`
+first), or `argumentsOf` naming anything but another one-word positional of
+the same command, is a compile error.
 
 A hand-back always shortens the line (the engine's own do; one built with
 `cliHandBack` that would not is answered with its fallback), so a program

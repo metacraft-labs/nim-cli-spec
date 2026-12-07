@@ -2,7 +2,7 @@
 ## marked ``clispec-invalid`` makes this description invalid; the test
 ## compiles this file and expects the error below, then compiles it again
 ## without that line and expects success.
-## expect: clispec: parameter 'target': completeAs hands the rest of the command line to another command, so it applies to a `rest` or `afterSeparator` positional
+## expect: clispec: parameter 'target': completeAs hands the rest of the command line to another command, so it applies to a `rest` or `afterSeparator` positional, or to a `repeated` one for the words after --
 
 import clispec
 

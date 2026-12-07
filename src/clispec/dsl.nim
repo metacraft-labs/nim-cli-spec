@@ -28,7 +28,8 @@
 ##   ``required = true|false`` (it is required unless it says otherwise or
 ##   has a ``default``), ``rest = true|false`` (the rest of the command
 ##   line, ``CliParam.rest``), ``afterSeparator = true|false`` (the words
-##   after ``--``, ``CliParam.afterSeparator``) and, on either of those,
+##   after ``--``, ``CliParam.afterSeparator``) and, on either of those or
+##   on a ``repeated`` positional (for its words after ``--`` only),
 ##   ``completeAs = command`` or ``completeAs = argumentsOf(<positional>)``
 ##   (the words are another command's, which completion hands back to the
 ##   shell; ``CliParam.completeAs``).
@@ -145,8 +146,10 @@
 ## ``versionWord`` without ``shadowedByWord = true``, or ``shadowedByWord``
 ## on one that answers to neither (or on ``call:``); ``rest`` on a flag, on
 ## a type that is not a ``seq``, or together with ``repeated``; ``aliases``
-## on ``call:``; ``completeAs`` on a positional that is neither ``rest`` nor
-## ``afterSeparator``, set to anything but ``command``, ``values`` or
+## on ``call:``; ``completeAs`` on a positional that is neither ``rest``,
+## ``afterSeparator`` nor ``repeated``, on a ``repeated`` one of a command
+## that also has a ``rest`` or ``afterSeparator`` positional, set to
+## anything but ``command``, ``values`` or
 ## ``argumentsOf(<name>)``, or naming in ``argumentsOf`` the parameter
 ## itself or anything but a one-word positional of the same command;
 ## ``tier`` on ``call:`` or set to anything but ``primary``
@@ -1108,12 +1111,15 @@ proc parseCliParam*[P](node: NimNode;
       cliParamError(name, "afterSeparator takes the words after -- on " &
         "the command line, but `sources` exclude cli", sourcesNode)
   if result.completeAs != ccaValues and not result.rest and
-      not result.afterSeparator:
+      not result.afterSeparator and not result.repeated:
     # Only the tail of a command line can be another command's: a word in
-    # the middle is followed by more of this program's own.
+    # the middle is followed by more of this program's own. A `repeated`
+    # positional's words after `--` are such a tail (completion hands back
+    # only those, `clispec/completion`).
     cliParamError(name, "completeAs hands the rest of the command line " &
       "to another command, so it applies to a `rest` or `afterSeparator` " &
-      "positional", completeAsNode)
+      "positional, or to a `repeated` one for the words after --",
+      completeAsNode)
   if result.refuseFalse:
     if tc notin {tcUnknown, tcBool}:
       cliParamError(name, "refuseFalse applies to a switch (a bool), not " &
@@ -1703,6 +1709,21 @@ proc parseScopeImpl[C, P](body: NimNode; path: seq[string]; isRoot: bool;
           a.param & "', which is not a parameter of " &
           cliCommandLabel(path, isRoot),
           paramAt)
+  # ``completeAs`` on a ``repeated`` positional applies to the words after
+  # ``--``, which a ``rest`` or ``afterSeparator`` positional of the same
+  # command takes instead: the declaration could never apply there.
+  for i in inherited ..< result.params.len:
+    let param = result.params[i]
+    if param.completeAs == ccaValues or not param.repeated or
+        param.kind != cpkPositional:
+      continue
+    for other in result.params:
+      if other.kind == cpkPositional and (other.rest or other.afterSeparator):
+        error("clispec: parameter '" & param.name & "': completeAs on a " &
+          "repeated positional applies to the words after --, but '" &
+          other.name & "' takes them (it is " &
+          (if other.rest: "rest" else: "afterSeparator") & ")",
+          nodeAt(cliParamLocations(cmdLocations, i).at))
   # ``completeAs = argumentsOf(<name>)`` names another positional of the
   # same command, one that takes a single word: the command whose
   # arguments the words are.

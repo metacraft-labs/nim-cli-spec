@@ -4,7 +4,9 @@
 ##
 ## The fixture (``tests/fixtures/cs_m8d_hand_back/hbk.nim``) takes another
 ## command line after ``hbk exec --`` and ``hbk run``, and a program's
-## arguments after ``hbk record <program> --``. Its scripts receive the
+## arguments after ``hbk record <program> --`` and, through a ``repeated``
+## positional, after ``hbk capture <program> [<args>...] --`` (not before
+## its ``--``, which a case checks). Its scripts receive the
 ## hand-back answer and give the line to the shell's own completion. For
 ## each shell the test starts it interactively with no startup files, as
 ## ``e2e_cs_m5_real_shell_completion`` does (``tests/pty_session.nim``),
@@ -88,6 +90,12 @@ const
       expected: "ARGV:<exec><--><git><checkout> OK"),
     Case(typed: "hbk record git -- checko",
       expected: "ARGV:<record><git><--><checkout> OK"),
+    # A `repeated` positional's words after `--`, with the program before
+    # `--` and after it.
+    Case(typed: "hbk capture git -- checko",
+      expected: "ARGV:<capture><git><--><checkout> OK"),
+    Case(typed: "hbk capture -- git checko",
+      expected: "ARGV:<capture><--><git><checkout> OK"),
   ]
   otherCases = [
     Case(typed: "hbk exec -- hbk rec",
@@ -98,6 +106,12 @@ const
       expected: "ARGV:<exec><-q><--><nocomp><hb-file.txt> OK"),
     Case(typed: "hbk record --out=t.trace über -- hb-fi",
       expected: "ARGV:<record><--out=t.trace><über><--><hb-file.txt> OK"),
+    Case(typed: "hbk capture nocomp a --out=t -- hb-fi",
+      expected: "ARGV:<capture><nocomp><a><--out=t><--><hb-file.txt> OK"),
+    # Before `--` the `repeated` positional's words are the program's own,
+    # which it offers nothing for: no hand-back, so no file name either.
+    Case(typed: "hbk capture nocomp hb-fi",
+      expected: "ARGV:<capture><nocomp><hb-fi> OK"),
   ]
   lineCases = [
     # The cursor in the middle of the line (five Ctrl-B): the word before

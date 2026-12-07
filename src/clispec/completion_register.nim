@@ -497,6 +497,20 @@ proc replaceAtomically(path, content: string; prior: string;
 # Which file to write, and whether it may be written.
 # ---------------------------------------------------------------------------
 
+const managedElsewhere =
+  "managed by another tool (Home Manager, a dotfiles manager)"
+  ## Part of every refusal of a file another tool's configuration produces
+  ## (a link into the Nix store, or a file in it); what
+  ## ``cliRegisterManagedElsewhere`` recognises.
+
+func cliRegisterManagedElsewhere*(e: CliRegisterEntry): bool =
+  ## Whether ``e`` was refused because its file is produced by another
+  ## tool's configuration (a symlink into the Nix store, or a file in it:
+  ## Home Manager, a dotfiles manager), so the file itself must not be
+  ## edited. A program that tells the user how to load completion by hand
+  ## then points at that configuration, not at the file.
+  e.outcome == crRefusedForeign and managedElsewhere in e.detail
+
 proc inNixStore(path: string): bool =
   let p = path.replace('\\', '/')
   p.startsWith("/nix/store/") or "/nix/store/" in p
@@ -535,9 +549,8 @@ proc rcWritePath(path: string; root = ""): string =
       target = normalizedPath(target)
       if storeOwned(target):
         raise newException(CliRegisterError, path &
-          " is a symlink into the Nix store (" & target & "), managed by " &
-          "another tool (Home Manager, a dotfiles manager); add the block " &
-          "to that configuration instead")
+          " is a symlink into the Nix store (" & target & "), " &
+          managedElsewhere & "; add the block to that configuration instead")
     if not fileExists(target):
       raise newException(CliRegisterError, path & " is a symlink to " &
         target & ", which does not exist; fix or remove the link and run " &
@@ -551,9 +564,8 @@ proc rcWritePath(path: string; root = ""): string =
       discard
     if storeOwned(target):
       raise newException(CliRegisterError, path &
-        " is a symlink into the Nix store (" & target & "), managed by " &
-        "another tool (Home Manager, a dotfiles manager); add the block " &
-        "to that configuration instead")
+        " is a symlink into the Nix store (" & target & "), " &
+        managedElsewhere & "; add the block to that configuration instead")
     if not writableFile(target):
       raise newException(CliRegisterError, path &
         " is a symlink to a read-only file (" & target & "); add the " &
@@ -561,8 +573,8 @@ proc rcWritePath(path: string; root = ""): string =
     return target
   if storeOwned(path):
     raise newException(CliRegisterError, path &
-      " is in the Nix store; add the block to the configuration that " &
-      "produces it instead")
+      " is in the Nix store, " & managedElsewhere & "; add the block to " &
+      "the configuration that produces it instead")
   if fileExists(path) and not writableFile(path):
     raise newException(CliRegisterError, path &
       " is read-only; add the block to the file it is generated from " &

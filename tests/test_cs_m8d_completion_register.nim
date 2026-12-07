@@ -224,12 +224,33 @@ suite "test_cs_m8d_completion_register":
       let entries = cliRegisterCompletion(userReg(h, shells(cshBash)))
       checkpoint($entries.outcomes)
       var blockOutcome = crInstalled
+      var managed = false
       for e in entries:
         if e.target == ctkProfileBlock:
           blockOutcome = e.outcome
+          managed = cliRegisterManagedElsewhere(e)
           checkpoint(e.detail)
       check blockOutcome == crRefusedForeign
+      # Only the store's file is another tool's configuration; a read-only
+      # file is not (its fix is the file it is generated from).
+      check managed == makeTarget
       check readFile(target) == "# generated\n"
+    # A file in the store itself (not a link to one) is too.
+    let hs = fresh("in-store")
+    let inStore = hs / "nix" / "store" / "abc-home" / ".bashrc"
+    createDir(parentDir(inStore))
+    writeFile(inStore, "# generated\n")
+    let direct = cliEnsureProfileBlock(inStore, "clispec-completion:x", "echo",
+      powerShell = false)
+    checkpoint(direct.detail)
+    check direct.outcome == crRefusedForeign
+    check cliRegisterManagedElsewhere(CliRegisterEntry(
+      outcome: direct.outcome, detail: direct.detail))
+    # Any other refusal, and a failure carrying the same words, is not.
+    check not cliRegisterManagedElsewhere(CliRegisterEntry(
+      outcome: crRefusedForeign, detail: "it is not a ct completion script"))
+    check not cliRegisterManagedElsewhere(CliRegisterEntry(outcome: crFailed,
+      detail: "managed by another tool (Home Manager, a dotfiles manager)"))
 
   test "a chain of rc symlinks is written through to its end; a dangling one is refused":
     # ~/.bashrc -> a link a dotfiles manager keeps (relative) -> the real
