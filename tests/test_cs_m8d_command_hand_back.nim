@@ -19,6 +19,17 @@ import ./fixtures/cs_m8d_hand_back/hbk
 
 const mark = cliCompletionHandBackMark
 
+# A program whose parser reads a lone `--` as an unknown flag
+# (`loneDashesAreFlags`) and that splits its line at `--` itself before
+# parsing: its `repeated` positional's words after `--` are handed back too.
+cliProgram(Ldk, "ldk"):
+  parsing loneDashesAreFlags
+  subcmd "capture", help = "Capture a program":
+    flag out is string, help = "Where the capture goes"
+    pos program is string, help = "The program to capture"
+    pos args is seq[string], repeated = true, required = false,
+      completeAs = argumentsOf(program)
+
 proc values(cs: seq[CliCompletion]): seq[string] =
   for c in cs:
     result.add c.value
@@ -70,6 +81,77 @@ suite "test_cs_m8d_command_hand_back":
     a = Hbk.completeAnswer(@["record", "./app", "--o"])
     check not a.handBack
     check values(a.candidates) == @["--out"]
+
+  test "a repeated positional hands back only its words after --":
+    # The program before `--`: every word after `--` is the positional's.
+    var a = Hbk.completeAnswer(@["capture", "./app", "--", "--v"])
+    check a.handBack
+    check a.command == @["./app"]
+    check a.resume == 3
+    # The program right after `--`, then its arguments.
+    a = Hbk.completeAnswer(@["capture", "--out", "t", "--", "./app", "x", ""])
+    check a.handBack
+    check a.command == @["./app"]
+    check a.resume == 5
+    # Words before `--` filled the positional: still only the words after.
+    a = Hbk.completeAnswer(@["capture", "./app", "a", "b", "--", "c"])
+    check a.handBack
+    check a.command == @["./app"]
+    check a.resume == 5
+    # An empty word right after `--`.
+    a = Hbk.completeAnswer(@["capture", "./app", "--", ""])
+    check a.handBack and a.resume == 3
+    # Negative controls. Before `--` the words are the program's own: a
+    # word of the positional is not handed back, and a flag is offered.
+    a = Hbk.completeAnswer(@["capture", "./app", "a"])
+    check not a.handBack
+    a = Hbk.completeAnswer(@["capture", "./app", "a", "--o"])
+    check not a.handBack
+    check values(a.candidates) == @["--out"]
+    # `--` itself is still the program's word.
+    a = Hbk.completeAnswer(@["capture", "./app", "--"])
+    check not a.handBack
+    # The program's own word after `--` is not handed back to itself.
+    a = Hbk.completeAnswer(@["capture", "--", "./ap"])
+    check not a.handBack
+    # On the wire, to a script that understands a hand-back: after `--` the
+    # hand-back, before it the program's own flags.
+    check Hbk.completionReply(@["zsh", "capture", "./app", "--", "-"],
+      features = {ccfCommand}) == mark & "3\n./app\n"
+    let own = Hbk.completionReply(@["zsh", "capture", "./app", "a", "-"],
+      features = {ccfCommand})
+    check own.startsWith("--out\tWhere the capture goes\n")
+    check not own.startsWith(mark)
+
+  test "under loneDashesAreFlags, a repeated positional's words after --":
+    var a = Ldk.completeAnswer(@["capture", "./app", "--", "--v"])
+    check a.handBack
+    check a.command == @["./app"]
+    check a.resume == 3
+    a = Ldk.completeAnswer(@["capture", "--out", "t", "--", "./app", "x"])
+    check a.handBack and a.command == @["./app"] and a.resume == 5
+    # A `--` that is a flag's value is not the point.
+    a = Ldk.completeAnswer(@["capture", "--out", "--", "./app", "x"])
+    check not a.handBack
+    # Negative control: before `--`, the program's own words.
+    a = Ldk.completeAnswer(@["capture", "./app", "a"])
+    check not a.handBack
+    a = Ldk.completeAnswer(@["capture", "./app", "--o"])
+    check not a.handBack
+    check "--out" in values(a.candidates)
+
+  test "argumentsOf hands back the command word with ~ expanded":
+    let home = getHomeDir().strip(leading = false, chars = {'/', '\\'})
+    var a = Hbk.completeAnswer(@["record", "~/bin/app", "--", "x"])
+    check a.handBack
+    check a.command == @[home & "/bin/app"]
+    a = Hbk.completeAnswer(@["capture", "~", "--", "x"])
+    check a.command == @[home]
+    # `~user` is the user's home, which only the shell knows: kept.
+    a = Hbk.completeAnswer(@["record", "~other/app", "--", "x"])
+    check a.command == @["~other/app"]
+    a = Hbk.completeAnswer(@["record", "./~app", "--", "x"])
+    check a.command == @["./~app"]
 
   test "cliComplete keeps answering the positional's own values":
     check Hbk.complete(@["exec", "--", "git", "che"]).len == 0

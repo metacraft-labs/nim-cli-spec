@@ -49,7 +49,9 @@
 ##   neither), no flag and no subcommand. The same holds after ``--`` in a
 ##   command that declares an ``afterSeparator`` positional, which no word
 ##   before ``--`` fills. When that positional is declared ``completeAs``,
-##   its words are handed back to the shell (see "Handing a command back").
+##   its words are handed back to the shell (see "Handing a command back");
+##   so are, past a ``--``, the words of a ``repeated`` positional declared
+##   ``completeAs``.
 ##
 ## A flag's or a positional's values are its closed value set (``values``,
 ## or every value of an enum type), else what its ``complete`` completer
@@ -126,17 +128,26 @@
 ## ======================
 ##
 ## A positional declared ``completeAs = command`` or ``completeAs =
-## argumentsOf(<positional>)`` (a ``rest`` or ``afterSeparator`` one) holds
-## another program's command line: ``tool exec -- git che`` or ``tool
-## record ./app -- --verb``. Its words are best completed by whatever the
+## argumentsOf(<positional>)`` (a ``rest`` or ``afterSeparator`` one, or a
+## ``repeated`` one for the words after ``--``) holds another program's
+## command line: ``tool exec -- git che`` or ``tool record ./app --
+## --verb``. Its words are best completed by whatever the
 ## shell completes that command with, which the program cannot know, so
 ## the engine answers there with a *hand-back* (``cliCompleteAnswer``,
 ## ``CliCompletionAnswer``): complete the rest of the line as the command
 ## line made of ``command`` (empty for ``command``, the named positional's
 ## word for ``argumentsOf``) followed by the words from index ``resume``
 ## on. ``argumentsOf`` hands nothing back until the named positional has
-## its word. The candidates the answer also carries are the positional's
-## own values, as before.
+## its word, and hands it back with a leading ``~`` or ``~/`` expanded to
+## the home directory, as the shell expands it before running the line. A
+## ``repeated`` positional's words are handed back only once a ``--`` has
+## ended the flags (under ``loneDashesAreFlags``, once a ``--`` that is no
+## flag's value was seen: a program with that rule splits its line there
+## itself) and every earlier positional of the command has its
+## word (``record ./app -- a`` and ``record -- ./app a`` hand back ``a``;
+## ``record ./app a`` does not, since a word before ``--`` may be followed
+## by more of this program's own flags). The candidates the answer also
+## carries are the positional's own values, as before.
 ##
 ## A script announces that it understands this answer by setting
 ## ``CLISPEC_COMPLETION_FEATURES`` to a space-separated list holding
@@ -338,6 +349,9 @@ type
       ## negation or a counted flag); -1 otherwise.
     positionals: int
       ## Bare words placed as positionals of the current command.
+    dashDash: bool
+      ## A ``--`` that is no flag's value was walked (``terminated`` is
+      ## that ``--`` too, except under ``loneDashesAreFlags``).
     rest: int
       ## The ``rest`` positional that has taken the words from some point
       ## on (every word after it is its), or -1.
@@ -424,14 +438,6 @@ proc walkFlag(g: CliGrammar; w: var Walk; word: string) =
       w.optionalNext = optional
       return
 
-func restStarts(g: CliGrammar; w: Walk): int =
-  ## The ``rest`` positional that takes the next word and every one after
-  ## it, as the parser decides it, or -1.
-  if g.commands[w.node].children.len > 0:
-    return -1
-  let r = cliRestParam(g, w.node)
-  if r.id >= 0 and w.positionals >= r.index: r.id else: -1
-
 func positionalSlot(g: CliGrammar; w: Walk): int =
   ## The positional the next bare word fills, or -1.
   var target = w.node
@@ -448,6 +454,27 @@ func positionalSlot(g: CliGrammar; w: Walk): int =
     if placed == 0:
       return id
     dec placed
+  -1
+
+func restStarts(g: CliGrammar; w: Walk): int =
+  ## The positional that takes the next word and every one after it, or
+  ## -1: the ``rest`` positional, as the parser decides it, or, past a
+  ## ``--``, a ``repeated`` positional declared ``completeAs`` once it is
+  ## the one the next word fills (every later word is then its too, and
+  ## the words before ``--`` never count: completion hands back only the
+  ## words after ``--`` there). Under ``loneDashesAreFlags`` the ``--`` is
+  ## an unknown flag to the parser, and still the point after which the
+  ## words are handed back.
+  if g.commands[w.node].children.len > 0:
+    return -1
+  let r = cliRestParam(g, w.node)
+  if r.id >= 0 and w.positionals >= r.index:
+    return r.id
+  if w.terminated or w.dashDash:
+    let slot = positionalSlot(g, w)
+    if slot >= 0 and g.params[slot].repeated and
+        g.params[slot].completeAs != ccaValues:
+      return slot
   -1
 
 proc walk(g: CliGrammar; words: openArray[string];
@@ -476,7 +503,12 @@ proc walk(g: CliGrammar; words: openArray[string];
       continue
     if cliIsLoneDash(g, word):
       # ``loneDashesAreFlags``: an unknown flag to the parser, which neither
-      # ends the flags nor fills a positional.
+      # ends the flags nor fills a positional. A program with that rule that
+      # declares ``completeAs`` on a ``repeated`` positional splits its line
+      # at ``--`` itself before parsing, so the words after it are still
+      # handed back (``restStarts``).
+      if word == "--":
+        result.dashDash = true
       continue
     if not result.terminated and word == "--":
       result.terminated = true
@@ -674,6 +706,24 @@ proc completeCandidates(g: CliGrammar; completers: openArray[CliCompleter];
         switchValues = false):
       result.addCandidate(c.value, c.description)
 
+proc expandLeadingTilde(word: string): string {.raises: [].} =
+  ## ``word`` with a leading ``~`` or ``~/`` replaced by the home
+  ## directory, as a POSIX shell expands it before it runs the line
+  ## (https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_06_01);
+  ## ``~user`` and a word without a home directory to expand to are kept.
+  if word.len == 0 or word[0] != '~' or (word.len > 1 and word[1] != '/'):
+    return word
+  var home = ""
+  try:
+    home = getHomeDir()
+  except CatchableError:
+    return word
+  if home.len == 0:
+    return word
+  if home.len > 1 and home[^1] in {'/', '\\'}:
+    home.setLen(home.len - 1)
+  home & word[1 .. ^1]
+
 proc cliCompleteAnswer*(g: CliGrammar; completers: openArray[CliCompleter];
                         words: openArray[string]; cursor: int;
                         options = CliOptions()): CliCompletionAnswer {.
@@ -705,7 +755,7 @@ proc cliCompleteAnswer*(g: CliGrammar; completers: openArray[CliCompleter];
     for (id, word) in w.filled:
       if id == p.completeAsOf:
         result.handBack = true
-        result.command = @[word]
+        result.command = @[expandLeadingTilde(word)]
         result.resume = restFrom
         break
 

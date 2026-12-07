@@ -4,7 +4,10 @@
 ## ``hbk exec [-q] -- <command> <args>...`` and ``hbk run <command>
 ## <args>...`` take another command line (``completeAs = command``);
 ## ``hbk record [--out <file>] <program> -- <args>...`` takes the arguments
-## of ``<program>`` (``completeAs = argumentsOf(program)``).
+## of ``<program>`` (``completeAs = argumentsOf(program)``). ``hbk capture
+## [--out <file>] <program> <args>... [-- <args>...]`` takes them in a
+## ``repeated`` positional, so its words after ``--`` only are handed back
+## (``completeAs = argumentsOf(program)`` on a ``repeated`` positional).
 ##
 ## ``hbk completion <shell>`` prints the shell's completion script. Any
 ## other command line is parsed and its words are printed as
@@ -25,6 +28,11 @@ cliProgram(Hbk, "hbk", exported = true):
     flag out is string, help = "Where the trace goes"
     pos program is string, help = "The program to record"
     pos args is seq[string], afterSeparator = true, required = false,
+      completeAs = argumentsOf(program), help = "The program's arguments"
+  subcmd "capture", help = "Capture a program":
+    flag out is string, help = "Where the capture goes"
+    pos program is string, help = "The program to capture"
+    pos args is seq[string], repeated = true, required = false,
       completeAs = argumentsOf(program), help = "The program's arguments"
   subcmd "run", help = "Run the rest of the line":
     pos command is seq[string], rest = true, completeAs = command
