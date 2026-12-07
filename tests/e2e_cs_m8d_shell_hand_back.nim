@@ -309,6 +309,20 @@ suite "e2e_cs_m8d_shell_hand_back":
       doAssert code == 0, "the fixture does not compile:\n" & output
       discard shellEnv()   # creates the scratch directories
       writeFile(scratch / "work" / "hb-file.txt", "")
+      # Git's bash completion asks `git commit --git-completion-helper` for
+      # commit's options, which only answers inside a repository, and zsh's
+      # offers `--amend` only when there is a commit to amend: the work
+      # directory is a repository with one commit, so `git commit --am`
+      # completes there as it does for a user.
+      if findExe("git").len > 0:
+        let work = scratch / "work"
+        for args in [@["git", "init", "-q", work],
+                     @["git", "-C", work, "-c", "user.name=clispec",
+                       "-c", "user.email=clispec@example.invalid",
+                       "-c", "commit.gpgsign=false", "commit", "-q",
+                       "--allow-empty", "-m", "init"]]:
+          let (gitOut, gitCode) = execCmdEx(quoteShellCommand(args))
+          doAssert gitCode == 0, $args & " failed:\n" & gitOut
       writeFile(scratch / "work" / "hb-sp ace.txt", "")
 
   test "bash with bash-completion":
