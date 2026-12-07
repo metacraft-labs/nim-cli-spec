@@ -576,24 +576,68 @@ proc requireUnderRoot(root, path: string) =
   if root.len == 0:
     return
   proc real(p: string): string =
-    # ``expandFilename`` alone does not follow a directory symlink on
-    # Windows (it does on POSIX, via realpath): walk the chain by hand
-    # first, as ``rcWritePath`` does for a file.
-    var path = try: absolutePath(p) except OSError: p
+    # Resolve every symlink on the path, one component at a time, so a link
+    # in the MIDDLE of a path counts as well as one at its end.
+    # ``expandFilename`` alone cannot be trusted for that: on Windows it
+    # does not follow a directory symlink anywhere on the path (on POSIX it
+    # does, via realpath, and the final call below keeps that as a
+    # normalising step). A chain longer than ``maxLinks`` is refused, not
+    # checked unresolved.
     const maxLinks = 40   # Linux's own limit (path_resolution(7))
     var links = 0
-    while symlinkExists(path):
-      inc links
-      if links > maxLinks:
-        break
-      var target = expandSymlink(path)
-      if not target.isAbsolute:
-        target = parentDir(path) / target
-      path = normalizedPath(target)
-    try: expandFilename(path) except OSError: path
+    var pending = (try: absolutePath(p) except OSError: p).normalizedPath
+    var done = ""
+    block resolve:
+      while true:
+        var rest: seq[string] = @[]
+        for part in pending.split({DirSep, AltSep}):
+          if part.len > 0: rest.add part
+        # Keep the anchor: "/" on POSIX, "C:" (or a UNC prefix) on Windows.
+        var head =
+          when defined(windows):
+            (if pending.startsWith(r"\\"): r"\\" else: "")
+          else:
+            (if pending.startsWith("/"): "/" else: "")
+        var i = 0
+        var current = head
+        var restarted = false
+        while i < rest.len:
+          let next = if current.len == 0 or current.endsWith(DirSep) or
+              current.endsWith(AltSep): current & rest[i]
+            else: current & DirSep & rest[i]
+          if symlinkExists(next):
+            inc links
+            if links > maxLinks:
+              raise newException(CliRegisterError, p & " has more than " &
+                $maxLinks & " symlinks to follow; nothing written")
+            var target = expandSymlink(next)
+            if not target.isAbsolute:
+              target = parentDir(next) / target
+            var tail = target
+            for j in i + 1 ..< rest.len:
+              tail = tail / rest[j]
+            pending = tail.normalizedPath
+            restarted = true
+            break
+          current = next
+          inc i
+        if not restarted:
+          done = if current.len == 0: pending else: current
+          break resolve
+    try: expandFilename(done) except OSError: done
+  # A ".." component is refused outright: the resolver above normalises
+  # lexically before it follows links, but the system resolves "link/.."
+  # physically, which can leave the root.
+  for part in absolutePath(path).split({DirSep, AltSep}):
+    if part == "..":
+      raise newException(CliRegisterError, path &
+        " contains a '..' component; nothing written")
   let r = real(root)
+  # The nearest ancestor that exists, counting a symlink as existing even
+  # when it cannot be followed (dangling, or a chain past the system's own
+  # limit): stepping over such a link would leave it unchecked.
   var probe = absolutePath(path)
-  while not (fileExists(probe) or dirExists(probe)):
+  while not (fileExists(probe) or dirExists(probe) or symlinkExists(probe)):
     let parent = parentDir(probe)
     if parent.len == 0 or parent == probe:
       break

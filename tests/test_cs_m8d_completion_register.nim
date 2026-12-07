@@ -12,7 +12,7 @@
 ## load what was written is ``e2e_cs_m5_real_shell_completion``'s
 ## "registered" legs, which run real bash, zsh and fish.
 
-import std/[os, osproc, strutils, tempfiles, times, unittest]
+import std/[os, osproc, sequtils, strutils, tempfiles, times, unittest]
 
 import clispec
 
@@ -431,6 +431,70 @@ suite "test_cs_m8d_completion_register":
     checkpoint($entries.outcomes)
     check cliRegisterExitCode(entries) == 1
     check not dirExists(outside / "share")
+
+  test "system-wide: a symlink in the middle of a target's path is followed":
+    # The link is a directory partway down, and the target's own existing
+    # parent beyond it is a real directory: resolving only the last
+    # component (or trusting Windows' expandFilename) would see a path under
+    # the root and write outside it.
+    let base = fresh("escape-mid")
+    let root = base / "root"
+    let outside = base / "outside"
+    createDir(root)
+    createDir(outside / "local" / "share" / "bash-completion" / "completions")
+    createSymlink(outside, root / "usr")
+    let reg = CliCompletionRegistration(program: program, scope: cisSystem,
+      shells: shells(cshBash), family: cpfLinuxLocal, systemRoot: root)
+    let entries = cliRegisterCompletion(reg)
+    checkpoint($entries.outcomes)
+    check cliRegisterExitCode(entries) == 1
+    check toSeq(walkDir(outside / "local" / "share" / "bash-completion" /
+      "completions")).len == 0
+
+  test "system-wide: a dangling symlink out of the root is refused":
+    # The link cannot be followed (its target does not exist yet), so the
+    # nearest existing ancestor of the target is past it; the link itself
+    # must still be checked, or a write that creates its target lands
+    # outside the root.
+    let base = fresh("escape-dangling")
+    let root = base / "root"
+    let outside = base / "outside"
+    createDir(root / "usr" / "local" / "share" / "bash-completion")
+    createDir(outside)
+    createSymlink(outside / "missing",
+      root / "usr" / "local" / "share" / "bash-completion" / "completions")
+    let reg = CliCompletionRegistration(program: program, scope: cisSystem,
+      shells: shells(cshBash), family: cpfLinuxLocal, systemRoot: root)
+    let entries = cliRegisterCompletion(reg)
+    checkpoint($entries.outcomes)
+    check cliRegisterExitCode(entries) == 1
+    check entries.anyIt("outside the system root" in it.detail)
+    check toSeq(walkDir(outside)).len == 0
+
+  test "system-wide: a chain of more symlinks than the limit is refused":
+    # 41 links, the last one leading back INTO the root, so the path would
+    # pass the root check if it were followed to its end: only the limit
+    # refuses it. On POSIX the kernel's own limit (ELOOP) would fail the
+    # write too, so the check below names the limit's refusal, not just the
+    # exit code.
+    let base = fresh("escape-limit")
+    let root = base / "root"
+    let inner = root / "inner"
+    createDir(root / "usr")
+    createDir(inner)
+    let hops = base / "hops"
+    createDir(hops)
+    createSymlink(inner, hops / "l41")
+    for i in countdown(40, 1):
+      createSymlink(hops / ("l" & $(i + 1)), hops / ("l" & $i))
+    createSymlink(hops / "l1", root / "usr" / "local")
+    let reg = CliCompletionRegistration(program: program, scope: cisSystem,
+      shells: shells(cshBash), family: cpfLinuxLocal, systemRoot: root)
+    let entries = cliRegisterCompletion(reg)
+    checkpoint($entries.outcomes)
+    check cliRegisterExitCode(entries) == 1
+    check entries.anyIt("more than 40 symlinks to follow" in it.detail)
+    check not dirExists(inner / "share")
 
   test "the report line names the program's own command":
     let e = CliRegisterEntry(shell: cshZsh, scope: cisUser,
