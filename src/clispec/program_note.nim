@@ -31,8 +31,19 @@
 ##     Tool.printError(e)
 ##     quit e.exitCode
 ##
-## ``cliOwnCommandLine(Tool)`` then does two things in the program:
+## ``cliOwnCommandLine(Tool)`` then does three things in the program:
 ##
+## * It declares the program's own command line as the entry point
+##   ``main`` in nim-exec-protocols' registry (``addProgramEntry``), as one
+##   that can be combined with other entry points in one executable. Every
+##   library that puts an entry point in a program declares it there, and
+##   an entry point that cannot be combined with any other (a test
+##   framework that owns a test program's arguments, say) stops the compile
+##   when it meets this one, in either order, with a message that names
+##   both. nim-entrypoints' ``main:`` declares the same ``main``, and the
+##   two are one entry. This happens whatever entries the build holds,
+##   since ``load`` reads the program's arguments wherever the program
+##   calls it.
 ## * It lists ``complete-request/1`` in the program's one note. It adds the
 ##   id to the program's ids in nim-exec-protocols' registry
 ##   (``addProgramProtocol``), which the libraries that answer protocols on
@@ -127,12 +138,26 @@ proc cliRefuseUnansweredProtocol*(answered: openArray[string];
       discard
     quit(exitUsage)
 
+const cliOwnCommandLineBy* =
+  "clispec's cliOwnCommandLine (clispec/program_note)"
+  ## How ``cliOwnCommandLine`` names itself when it declares the entry
+  ## ``main`` in nim-exec-protocols' registry: one text at every
+  ## declaration, as the registry asks.
+
 macro cliOwnNote(completion: static bool; T: untyped): untyped =
   ## The part of ``cliOwnCommandLine`` that runs in the main module only
   ## (the statement emits it under ``when isMainModule``, so in any other
   ## module it is never expanded and adds nothing to the program's ids).
-  ## Adds the ids to the program's ids and, when no library owns the note,
-  ## writes it and refuses the ids it does not list.
+  ## Declares the entry ``main``, then adds the ids to the program's ids
+  ## and, when no library owns the note, writes it and refuses the ids it
+  ## does not list.
+  # The program's own command line is its `main` entry point, and it can
+  # share the executable with other entry points: nim-entrypoints' `main`
+  # is the same entry. It is declared first, before any id is added or the
+  # note is written, so a program that combines it with an entry point
+  # that cannot be combined (a test framework's entry that owns the
+  # program's arguments) stops with the registry's message naming both.
+  addProgramEntry("main", cliOwnCommandLineBy, true, T)
   let by = "clispec's cliOwnCommandLine(" & T.repr & ")"
   if completion:
     addProgramProtocol(completeRequestProtocol, by, T)

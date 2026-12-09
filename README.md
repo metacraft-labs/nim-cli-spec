@@ -2320,9 +2320,11 @@ assert answer(@["--exec-protocol=complete-request/1"] & words) ==
 assert readExecProtocols(getAppFilename()).ids == @["complete-request/1"]
 ```
 
-`cliOwnCommandLine(Tool)` does two things when its module is the program's
+`cliOwnCommandLine(Tool)` does three things when its module is the program's
 main module, and nothing in any other module:
 
+- It declares the program's own command line as the entry point `main`, one
+  that can share the executable with other entry points (see below).
 - It lists `complete-request/1` in the program's note.
 - It refuses a first argument `--exec-protocol=<id>` whose id the program
   does not answer, before the code below it runs: the program exits with 64
@@ -2354,6 +2356,28 @@ writes nothing more when the binary answers only the ids that note lists,
 and stops the compile, naming the statement and saying to import
 `entrypoints` before it, when the binary would answer more (the tests
 entry's `test/1`, say).
+
+**Entry points.** Every library that puts an entry point in a program (the
+program's own command line, nim-entrypoints' entries, a test framework that
+owns a test program's arguments) declares it in nim-exec-protocols'
+registry, with whether it can be combined with other entry points in one
+executable. `cliOwnCommandLine` declares `main`, combinable, in every build,
+before it adds an id or writes the note: `load` reads the program's
+arguments wherever the program calls it. nim-entrypoints' `main:` declares
+the same `main`, and the two are one entry. An entry point that cannot be
+combined with any other stops the compile when it meets this one, in either
+order, and the message names both, the statements that declared them and
+where:
+
+```
+exec_protocols: sole's suite (sole) declares the entry point 'tests' at
+prog.nim(9, 7), but clispec's cliOwnCommandLine (clispec/program_note)
+already declared the entry point 'main' at prog.nim(7, 19): 'tests'
+(sole's suite (sole)) cannot be combined with any other entry point in one
+executable; give it an executable of its own, one that does not also have
+the entry point 'main' declared by clispec's cliOwnCommandLine
+(clispec/program_note)
+```
 
 ### How parsing is layered
 

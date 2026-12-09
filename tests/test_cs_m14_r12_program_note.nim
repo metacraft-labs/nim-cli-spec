@@ -51,6 +51,27 @@
 ##   the entry with the same text; built with ``main`` alone, ``main``
 ##   answers through clispec's parser.
 ##
+## Combining entry points: ``cliOwnCommandLine`` declares the entry point
+## ``main``, combinable, in nim-exec-protocols' registry, before it adds an
+## id or writes the note, in every build (no define, and
+## ``-d:entrypoint=tests``):
+##
+## * ``combine_entries``: one entry, ``main``, combinable, declared by
+##   clispec, also with ``disableCompletionEntry = true``.
+## * ``combine_entrypoints``: with nim-entrypoints, whose ``main:`` declares
+##   ``main`` too, one entry, ``main`` (clispec's, the first), and the
+##   program builds and runs.
+## * ``combine_sole_after`` and ``combine_sole_before``: a non-combinable
+##   ``tests`` entry from another library (``sole_tests.nim``), after and
+##   before the statement: the compile stops, the message names both
+##   entries, both declaring statements and their places, and no binary is
+##   left. Control: ``combine_sole_alone``, the library without the
+##   statement, builds with one entry. ``sole_tests.nim`` stands in for a
+##   test framework whose tests entry cannot be combined (the one such
+##   framework is a compiler's standard library, which clispec's tests
+##   cannot depend on): it makes the registry calls such a framework makes,
+##   and the registry and the compiler are real.
+##
 ## Compile-time refusals: a type that is not a description, and a value of
 ## ``disableCompletionEntry`` other than ``true`` or ``false``.
 ##
@@ -124,6 +145,35 @@ proc run(exe: string; args: varargs[string]): Run =
   result.errors = p.errorStream.readAll()
   result.code = p.waitForExit()
   p.close()
+
+const
+  clispecBy = "clispec's cliOwnCommandLine (clispec/program_note)"
+  soleBy = "sole_tests' suite (sole_tests)"
+
+type Compiled = object
+  text: string
+    ## The compiler's output.
+  code: int
+  entries: seq[string]
+    ## The ``ENTRY ...`` lines the fixture printed while it was compiled.
+
+proc entryLine(name: string; combinable: bool; by: string): string =
+  "ENTRY " & name & " combinable=" & $combinable & " by=" & by
+
+proc compiled(name: string; entrypoints: bool;
+              defines: openArray[string] = []): Compiled =
+  ## Compiles the fixture ``name`` into the scratch directory, whatever the
+  ## outcome (a binary an earlier run left is removed first).
+  let exe = scratch / addFileExt(name, ExeExt)
+  if fileExists(exe):
+    removeFile(exe)
+  (result.text, result.code) = execCmdEx(quoteShellCommand(
+    nimArgs("c", name, entrypoints, defines) &
+    @["-o:" & exe, fixturesDir / (name & ".nim")]))
+  checkpoint(result.text)
+  for line in result.text.splitLines():
+    if line.startsWith("ENTRY "):
+      result.entries.add(line)
 
 # The checking helpers below are templates, not procedures: `check` marks
 # the test that runs it as failed only when it expands inside the test's
@@ -329,6 +379,55 @@ suite "test_cs_m14_r12_program_note":
     check n.ids == @["complete-request/1"]
     check n.documents.len == 1
     checkSameAnswers(mainOnly, byLoad = true)
+
+  test "the statement declares main, combinable, in every build":
+    # The last: with `disableCompletionEntry = true`, which adds no id
+    # (`entrypoint=main` only keeps the scratch cache of each build apart).
+    for defines in [newSeq[string](), @["entrypoint=tests"],
+                    @["entrypoint=main", "combineNoCompletion"]]:
+      checkpoint($defines)
+      let e = compiled("combine_entries", false, defines)
+      check e.code == 0
+      check e.entries == @[entryLine("main", true, clispecBy)]
+
+  test "with nim-entrypoints' main: one entry, main":
+    let e = compiled("combine_entrypoints", true)
+    check e.code == 0
+    check e.entries == @[entryLine("main", true, clispecBy)]
+    let exe = scratch / addFileExt("combine_entrypoints", ExeExt)
+    check run(exe, "build").output == "ran\n"
+    check note(exe).ids == @["complete-request/1"]
+
+  test "a non-combinable entry with the statement stops, either order":
+    for (name, line) in [("combine_sole_after", "(11, 7)"),
+                         ("combine_sole_before", "(9, 7)")]:
+      for defines in [newSeq[string](), @["entrypoint=tests"]]:
+        checkpoint(name & " " & $defines)
+        let r = compiled(name, false, defines)
+        check r.code != 0
+        check not fileExists(scratch / addFileExt(name, ExeExt))
+        let (newBy, newName, oldBy, oldName) =
+          if name == "combine_sole_after":
+            (soleBy, "tests", clispecBy, "main")
+          else:
+            (clispecBy, "main", soleBy, "tests")
+        check (newBy & " declares the entry point '" & newName & "' at ") in
+          r.text
+        check (", but " & oldBy & " already declared the entry point '" &
+          oldName & "' at ") in r.text
+        check (name & ".nim" & line) in r.text
+        check ("'tests' (" & soleBy & ") cannot be combined with any other " &
+          "entry point in one executable; give it an executable of its " &
+          "own, one that does not also have the entry point 'main' " &
+          "declared by " & clispecBy) in r.text
+
+  test "the control: the non-combinable library alone builds":
+    let e = compiled("combine_sole_alone", false, ["entrypoint=tests"])
+    check e.code == 0
+    check e.entries == @[entryLine("tests", false, soleBy)]
+    let exe = scratch / addFileExt("combine_sole_alone", ExeExt)
+    check note(exe).ids == @["test/1"]
+    check run(exe).output == "SOLE a\n"
 
   test "the statement refuses what is not a description at compile time":
     for (name, message) in [

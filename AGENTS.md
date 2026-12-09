@@ -100,7 +100,10 @@ finds both).
   bash command-line reader and per-shell quoting.
 - `src/clispec/program_note.nim` (not re-exported by `clispec`; a program
   imports `clispec/program_note`): `cliOwnCommandLine(T)`, which the main
-  module writes to name the program's own command line: it lists
+  module writes to name the program's own command line: it declares the
+  entry point `main`, combinable, in nim-exec-protocols' registry
+  (`addProgramEntry`, in every build, before anything else, so an entry
+  point that cannot be combined stops the compile naming both), and lists
   `complete-request/1` in the program's one Executable Protocol Note
   through nim-exec-protocols' registry (`addProgramProtocol`; the note is
   nim-entrypoints' when it claimed it, else clispec writes it and refuses
@@ -110,7 +113,9 @@ finds both).
   `completion.nim`, written out so the core imports no other package) as it
   answers `__complete`.
   `tests/test_cs_m14_r12_program_note.nim` builds programs and reads their
-  notes back with nim-exec-protocols' reader.
+  notes back with nim-exec-protocols' reader; its `combine_*` fixtures
+  check the declaration, with a stand-in library whose `tests` entry
+  cannot be combined (`sole_tests.nim`).
 - `src/clispec/completion_scripts.nim`: the Bash, Zsh, Fish and PowerShell
   scripts (`cliCompletionScript`). They stay thin: no knowledge of any
   command line, and nothing the program prints is evaluated.
