@@ -2639,11 +2639,11 @@
     "nim-entrypoints": {
       "flake": false,
       "locked": {
-        "lastModified": 1796569145,
-        "narHash": "sha256-tk0VzyUMHOLA2+zplE4VIal5PVSn8MGIkHgPxV5uf+k=",
+        "lastModified": 1796835335,
+        "narHash": "sha256-Es1ySUEfwHXl0Op/qJZ4Uwx8lxcjolk56HoL9vALXLA=",
         "owner": "metacraft-labs",
         "repo": "nim-entrypoints",
-        "rev": "0c634c4080410e67be09dea142186eb41516c235",
+        "rev": "51e8bd1d51c31eb03b180ff12869d4976b57a034",
         "type": "github"
       },
       "original": {
@@ -2656,11 +2656,11 @@
     "nim-exec-protocols": {
       "flake": false,
       "locked": {
-        "lastModified": 1796829300,
-        "narHash": "sha256-ocI+Sajo31JooQtcCrE7+2U59T60ReldxB9xPmkIi28=",
+        "lastModified": 1796839004,
+        "narHash": "sha256-VRvLx7TrnYDciMtYo8GQfzy8Y7ltVSzhO5lN2JlKSYo=",
         "owner": "metacraft-labs",
         "repo": "nim-exec-protocols",
-        "rev": "9afe5e66720930ce546f9bb5b98527a328c3184e",
+        "rev": "48f0ebdb90c9a723fc33df15d1198bfad37045f1",
         "type": "github"
       },
       "original": {
