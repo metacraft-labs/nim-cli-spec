@@ -1004,9 +1004,14 @@ when defined(posix):
       let deadline = getMonoTime() + initDuration(milliseconds = timeoutMs)
       var buf: array[256, char]
       while not daAnswered(result):
-        let left = (deadline - getMonoTime()).inMilliseconds
-        if left <= 0:
+        let rest = deadline - getMonoTime()
+        if rest <= DurationZero:
           break
+        # ``poll`` counts whole milliseconds. Round the rest up, and on a
+        # timeout go round again rather than stop: rounding down (or
+        # trusting one ``poll`` to cover the rest) ended an unanswered
+        # query up to a millisecond before ``timeoutMs`` had passed.
+        let left = (rest.inMicroseconds + 999) div 1000
         var fds = [TPollfd(fd: fd, events: POLLIN)]
         let ready = poll(addr fds[0], 1, cint(left))
         if ready < 0:
@@ -1014,7 +1019,7 @@ when defined(posix):
             continue
           break
         if ready == 0:
-          break
+          continue
         let n = posix.read(fd, addr buf[0], buf.len)
         if n <= 0:
           break
