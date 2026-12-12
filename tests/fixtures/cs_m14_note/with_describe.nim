@@ -1,7 +1,9 @@
 ## A program with nim-entrypoints' self-description entries: built with
-## ``-d:entrypoint=main,complete`` the ``complete`` entry answers
-## ``complete-request/1``; built with ``main`` alone, ``main`` does, through
-## clispec's parser. Either way the note lists the id once.
+## ``-d:entrypoint=main,complete``, or with no define (``describeProgram``
+## enables its entries by default), the ``complete`` entry answers
+## ``complete-request/1``; built with ``main`` alone (``-d:entrypoint=main``),
+## ``main`` does, through clispec's parser. Either way the note lists the id
+## once.
 
 import clispec, clispec/program_note, entrypoints, entrypoints/[clispec, describe]
 

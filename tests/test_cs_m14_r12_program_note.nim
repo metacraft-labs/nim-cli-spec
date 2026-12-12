@@ -47,17 +47,25 @@
 ##   a program with nim-entrypoints adds nothing: its one note lists no
 ##   protocol, and the id is refused with 64.
 ## * ``with_describe``: nim-entrypoints with its ``complete`` entry
-##   (``-d:entrypoint=main,complete``): one note, the id once, answered by
-##   the entry with the same text; built with ``main`` alone, ``main``
-##   answers through clispec's parser.
+##   (``-d:entrypoint=main,complete``, and with no define, where
+##   ``describeProgram`` enables it by default): one note, the id once,
+##   answered by the entry with the same text; built with ``main`` alone
+##   (``-d:entrypoint=main``), ``main`` answers through clispec's parser.
 ##
 ## Combining entry points: ``cliOwnCommandLine`` declares the entry point
 ## ``main``, combinable, in nim-exec-protocols' registry, before it adds an
-## id or writes the note, in every build (no define, and
-## ``-d:entrypoint=tests``):
+## id or writes the note, in every build that holds ``main``, and declares,
+## adds and writes nothing in a build that does not (a test-only build). The
+## rule is nim-entrypoints' (``cliBuildHoldsMain``, checked as a table):
 ##
 ## * ``combine_entries``: one entry, ``main``, combinable, declared by
-##   clispec, also with ``disableCompletionEntry = true``.
+##   clispec, with no define, ``-d:entrypoint=main``,
+##   ``-d:entrypoint=main,tests``, ``-d:entrypointRuntime=off`` and with
+##   ``disableCompletionEntry = true``; no entry under ``-d:entrypoint=tests``
+##   and ``-d:testutils_test_build``. ``plain`` built test-only carries no
+##   note and refuses no id (the parser rejects it as an unknown flag);
+##   built ``main,tests`` it lists ``complete-request/1``. A bare
+##   ``-d:entrypoint`` stops the compile.
 ## * ``combine_entrypoints``: with nim-entrypoints, whose ``main:`` declares
 ##   ``main`` too, one entry, ``main`` (clispec's, the first), and the
 ##   program builds and runs.
@@ -65,12 +73,35 @@
 ##   ``tests`` entry from another library (``sole_tests.nim``), after and
 ##   before the statement: the compile stops, the message names both
 ##   entries, both declaring statements and their places, and no binary is
-##   left. Control: ``combine_sole_alone``, the library without the
-##   statement, builds with one entry. ``sole_tests.nim`` stands in for a
+##   left. Built test-only (``-d:entrypoint=tests``) the same programs
+##   compile: the library's ``tests`` is the only entry, and the note is the
+##   library's, listing the test protocol alone. Control:
+##   ``combine_sole_alone``, the library without the statement, builds with
+##   one entry. ``sole_tests.nim`` stands in for a
 ##   test framework whose tests entry cannot be combined (the one such
 ##   framework is a compiler's standard library, which clispec's tests
 ##   cannot depend on): it makes the registry calls such a framework makes,
 ##   and the registry and the compiler are real.
+## * ``entrypoints_tests``: nim-entrypoints with its tests entry, built
+##   test-only: no ``main``, and the note lists the test protocol alone;
+##   built ``main,tests``: ``main`` declared by clispec and both ids.
+## * ``unittest_tests``: ``std/unittest`` tests with the statement, built
+##   with each compiler of the run (this test's and those in
+##   ``CLISPEC_EXTRA_NIM``). Under a compiler whose ``std/unittest`` has a
+##   test-only mode (a probe asks), the test-only build compiles, its one
+##   entry is ``std/unittest``'s ``tests`` and its note lists one test
+##   protocol and not ``complete-request/1``; under one without the mode the
+##   test-only build compiles with no entry and no note. Every compiler's
+##   classic build declares ``main`` and lists ``complete-request/1``. When
+##   no compiler of the run has the mode, the test prints a ``SKIP-LOUD``
+##   line saying the leg did not run, and fails when
+##   ``CLISPEC_TEST_REQUIRE`` (a comma-separated list) names
+##   ``unittest-test-only``.
+## * ``holds_main_probe``: which builds hold ``main``, by clispec's reading
+##   of the defines and by nim-entrypoints' own code in the same compile,
+##   for every spelling of the defines: the two agree wherever
+##   nim-entrypoints accepts the spelling, and clispec's reading of the
+##   ones nim-entrypoints refuses is pinned.
 ##
 ## Compile-time refusals: a type that is not a description, and a value of
 ## ``disableCompletionEntry`` other than ``true`` or ``false``.
@@ -87,7 +118,8 @@
 ## The note's format and the reader are nim-exec-protocols'; the processes,
 ## files and the compiler are real, so nothing is mocked.
 
-import std/[base64, os, osproc, streams, strutils, tempfiles, unittest]
+import std/[base64, hashes, os, osproc, sequtils, streams, strutils,
+  tempfiles, unittest]
 import ./deps
 import clispec, clispec/program_note
 import exec_protocols
@@ -112,10 +144,12 @@ let scratch = createTempDir("clispec_cs_m14_note_", "")
 
 proc nimArgs(command, name: string; entrypoints: bool;
              defines: openArray[string] = [];
-             execProtocols = true): seq[string] =
+             execProtocols = true; nim = ""): seq[string] =
   ## The compiler's command line: clispec's ``src``, nim-exec-protocols
-  ## unless ``execProtocols`` is false, and nim-entrypoints when asked.
-  result = @[compilerExe(), command, "--hints:off", "--skipParentCfg",
+  ## unless ``execProtocols`` is false, and nim-entrypoints when asked;
+  ## ``nim`` is the compiler, this test's when empty.
+  result = @[(if nim.len > 0: nim else: compilerExe()), command,
+    "--hints:off", "--skipParentCfg",
     "--skipUserCfg", "--path:" & srcDir]
   if execProtocols:
     result.add("--path:" & execProtocolsSrc())
@@ -124,7 +158,7 @@ proc nimArgs(command, name: string; entrypoints: bool;
   for d in defines:
     result.add("-d:" & d)
   result.add("--nimcache:" & (scratch / ("nimcache_" & name & "_" &
-    $defines.len)))
+    $defines.len & "_" & $hash(nim & "|" & defines.join(",")))))
 
 proc build(name: string; entrypoints = false;
            defines: openArray[string] = []; output = name): string =
@@ -161,19 +195,48 @@ proc entryLine(name: string; combinable: bool; by: string): string =
   "ENTRY " & name & " combinable=" & $combinable & " by=" & by
 
 proc compiled(name: string; entrypoints: bool;
-              defines: openArray[string] = []): Compiled =
-  ## Compiles the fixture ``name`` into the scratch directory, whatever the
-  ## outcome (a binary an earlier run left is removed first).
+              defines: openArray[string] = []; nim = ""): Compiled =
+  ## Compiles the fixture ``name`` into the scratch directory with ``nim``
+  ## (this test's compiler when empty), whatever the outcome (a binary an
+  ## earlier run left is removed first).
   let exe = scratch / addFileExt(name, ExeExt)
   if fileExists(exe):
     removeFile(exe)
   (result.text, result.code) = execCmdEx(quoteShellCommand(
-    nimArgs("c", name, entrypoints, defines) &
+    nimArgs("c", name, entrypoints, defines, nim = nim) &
     @["-o:" & exe, fixturesDir / (name & ".nim")]))
   checkpoint(result.text)
   for line in result.text.splitLines():
     if line.startsWith("ENTRY "):
       result.entries.add(line)
+
+proc compilers(): seq[string] =
+  ## This test's compiler and every ``nim`` in ``CLISPEC_EXTRA_NIM``
+  ## (space-separated), each once.
+  result = @[compilerExe()]
+  for nim in getEnv("CLISPEC_EXTRA_NIM").splitWhitespace():
+    if nim notin result:
+      result.add(nim)
+
+proc unittestHasTestOnlyMode(nim: string): bool =
+  ## Whether ``nim``'s ``std/unittest`` has a test-only mode: such a
+  ## ``std/unittest`` declares ``unittestTestOnly`` in a
+  ## ``-d:entrypoint=tests`` build. A probe compile that fails for any
+  ## other reason than its own assertion stops the test.
+  let dir = scratch / "unittest_mode_probe"
+  createDir(dir)
+  let source = dir / "probe.nim"
+  writeFile(source, "import std/unittest\n" &
+    "static: doAssert declared(unittestTestOnly)\n")
+  let (text, code) = execCmdEx(quoteShellCommand(
+    nimArgs("check", "unittest_mode_probe", false, ["entrypoint=tests"],
+      nim = nim) & @[source]))
+  if code == 0:
+    return true
+  doAssert "declared(unittestTestOnly)" in text,
+    "the probe for std/unittest's test-only mode failed for another " &
+    "reason:\n" & text
+  false
 
 # The checking helpers below are templates, not procedures: `check` marks
 # the test that runs it as failed only when it expands inside the test's
@@ -346,7 +409,7 @@ suite "test_cs_m14_r12_program_note":
     checkpoint(text)
     check code != 0
     check "nim-entrypoints writes this program's Executable Protocol " &
-      "Note, listing test/1, complete-request/1, but clispec's " &
+      "Note, listing " & testProtocol & ", complete-request/1, but clispec's " &
       "cliOwnCommandLine(Tool) already wrote it at " in text
     check (name & ".nim(10, 19), listing complete-request/1") in text
     check "import entrypoints (or a module that imports it) before " in text
@@ -373,22 +436,169 @@ suite "test_cs_m14_r12_program_note":
       check n.documents[0].ids == @["complete-request/1"]
     # The entry answers, with the text clispec's parser would give.
     checkSameAnswers(both, byLoad = false)
+    # No define: describeProgram's entries are on by default, so the entry
+    # answers here too, and the note also lists the other three entries'
+    # ids; clispec's id is still there once.
+    let byDefault = build("with_describe", entrypoints = true,
+      output = "with_describe_default")
+    n = note(byDefault)
+    check n.ids.filterIt(it == "complete-request/1").len == 1
+    check n.ids.len == 4
+    check n.documents.len == 1
+    checkSameAnswers(byDefault, byLoad = false)
     let mainOnly = build("with_describe", entrypoints = true,
-      output = "with_describe_main")
+      ["entrypoint=main"], output = "with_describe_main")
     n = note(mainOnly)
     check n.ids == @["complete-request/1"]
     check n.documents.len == 1
     checkSameAnswers(mainOnly, byLoad = true)
 
-  test "the statement declares main, combinable, in every build":
+  test "which builds hold main: nim-entrypoints' rule":
+    # (entrypoint, entrypointRuntime, testutils_test_build) -> holds main
+    for (entrypoint, runtime, testutils, holds) in [
+        ("", "", false, true),
+        ("main", "", false, true),
+        ("main,tests", "", false, true),
+        ("tests,main", "", false, true),
+        ("main, complete", "", false, true),
+        ("tests", "", false, false),
+        ("complete", "", false, false),
+        ("mainx", "", false, false),
+        ("", "off", false, true),
+        ("main", "off", false, true),
+        ("", "", true, false),
+        ("main,tests", "", true, true),
+        ("tests", "", true, false),
+        ("", "off", true, true)]:
+      checkpoint(entrypoint & " / " & runtime & " / " & $testutils)
+      check cliBuildHoldsMain(entrypoint, runtime, testutils) == holds
+    # This test's own build names no entry.
+    check cliOwnCommandLineInBuild
+
+  test "clispec and nim-entrypoints read every build's defines alike":
+    # Each row is checked twice: with nim-entrypoints in the compile, whose
+    # own `enabledEntries` answers beside clispec (or which refuses the
+    # spelling), and without it, where clispec's reading alone decides
+    # what the statement does. "refused" marks a spelling nim-entrypoints
+    # stops the compile on; clispec's reading of it is pinned too, since a
+    # program without nim-entrypoints compiles with it.
+    for (defines, clispecHolds, entrypoints) in [
+        (newSeq[string](), true, "yes"),
+        (@["entrypoint=main"], true, "yes"),
+        (@["entrypoint=tests"], false, "no"),
+        (@["entrypoint=main,tests"], true, "yes"),
+        (@["entrypoint=tests,main"], true, "yes"),
+        (@["entrypoint= main , tests "], true, "yes"),
+        (@["entrypoint= tests "], false, "no"),
+        (@["entrypoint=complete"], false, "no"),
+        (@["entrypoint=main,complete"], true, "yes"),
+        (@["entrypointRuntime=off"], true, "yes"),
+        (@["entrypoint=main", "entrypointRuntime=off"], true, "yes"),
+        (@["testutils_test_build"], false, "no"),
+        (@["testutils_test_build", "entrypoint=main,tests"], true, "yes"),
+        (@["testutils_test_build", "entrypoint=tests"], false, "no"),
+        (@["testutils_test_build", "entrypointRuntime=off"], true, "yes"),
+        # Spellings nim-entrypoints refuses.
+        (@["entrypoint"], false, "refused"),
+        (@["entrypoint=main,"], true, "refused"),
+        (@["entrypoint=main,,tests"], true, "refused"),
+        (@["entrypoint=tests,"], false, "refused"),
+        (@["entrypoint=tests,tests"], false, "refused"),
+        (@["entrypoint=main,main"], true, "refused"),
+        (@["entrypoint=tests,complete"], false, "refused"),
+        (@["entrypoint=tests", "entrypointRuntime=off"], false, "refused"),
+        (@["entrypoint=main,tests", "entrypointRuntime=off"], true,
+          "refused"),
+        (@["entrypointRuntime=on"], true, "refused"),
+        (@["entrypointRuntime"], true, "refused")]:
+      checkpoint($defines)
+      let alone = execCmdEx(quoteShellCommand(
+        nimArgs("check", "holds_main_probe", false, defines) &
+        @[fixturesDir / "holds_main_probe.nim"]))
+      checkpoint(alone.output)
+      check alone.exitCode == 0
+      check ("CLISPEC_HOLDS_MAIN " & $clispecHolds) in alone.output
+      let both = execCmdEx(quoteShellCommand(
+        nimArgs("check", "holds_main_probe_ep", true,
+          defines & @["probeEntrypoints"]) &
+        @[fixturesDir / "holds_main_probe.nim"]))
+      checkpoint(both.output)
+      if entrypoints == "refused":
+        # `nim check` goes on after an error, so the probe may still print;
+        # the refusal is nim-entrypoints' error.
+        check both.exitCode != 0
+        check "entrypoints.nim(" in both.output
+        check "Error: -d:entrypoint" in both.output
+      else:
+        check both.exitCode == 0
+        let expected = entrypoints == "yes"
+        check ("ENTRYPOINTS_HOLDS_MAIN " & $expected) in both.output
+        check ("CLISPEC_HOLDS_MAIN " & $expected) in both.output
+
+  test "the statement declares main, combinable, in a build that holds it":
     # The last: with `disableCompletionEntry = true`, which adds no id
     # (`entrypoint=main` only keeps the scratch cache of each build apart).
-    for defines in [newSeq[string](), @["entrypoint=tests"],
+    for defines in [newSeq[string](), @["entrypoint=main"],
+                    @["entrypoint=main,tests"], @["entrypointRuntime=off"],
                     @["entrypoint=main", "combineNoCompletion"]]:
       checkpoint($defines)
       let e = compiled("combine_entries", false, defines)
       check e.code == 0
       check e.entries == @[entryLine("main", true, clispecBy)]
+
+  test "a build without main: no entry, no id, no note":
+    for defines in [@["entrypoint=tests"], @["testutils_test_build"],
+                    @["entrypoint=tests", "combineNoCompletion"]]:
+      checkpoint($defines)
+      let e = compiled("combine_entries", false, defines)
+      check e.code == 0
+      check e.entries.len == 0
+      # The statement compiles to nothing without a warning about the code
+      # it skips.
+      check "program_note.nim" notin e.text
+    for defines in [@["entrypoint=tests"], @["testutils_test_build"]]:
+      checkpoint($defines)
+      let exe = build("plain", defines = defines,
+        output = "plain_" & defines[0].replace("=", "_"))
+      let n = note(exe)
+      check n.ids.len == 0
+      check n.documents.len == 0
+      # Nothing refuses the id: the parser rejects an unknown flag.
+      let r = run(exe, "--exec-protocol=help-json/1")
+      check r.code == 2
+      check "body" in r.errors
+    # Control: a build that names main and tests lists the id and refuses.
+    let classic = build("plain", defines = ["entrypoint=main,tests"],
+      output = "plain_main_tests")
+    check note(classic).ids == @["complete-request/1"]
+    checkRefused(classic, "help-json/1", "it answers: complete-request/1")
+
+  test "a bare -d:entrypoint stops the compile":
+    let r = compiled("combine_entries", false, ["entrypoint"])
+    check r.code != 0
+    check "-d:entrypoint needs a name" in r.text
+
+  test "with nim-entrypoints' tests entry: test-only lists the test id alone":
+    let tests = compiled("entrypoints_tests", true, ["entrypoint=tests"])
+    check tests.code == 0
+    check tests.entries.len == 1
+    if tests.entries.len == 1:
+      check tests.entries[0].startsWith("ENTRY tests combinable=true by=")
+    let testsExe = scratch / addFileExt("entrypoints_tests", ExeExt)
+    let n = note(testsExe)
+    check n.ids == @[testProtocol]
+    check n.documents.len == 1
+    # Built with main and tests, clispec declares main and adds its id.
+    let both = compiled("entrypoints_tests", true, ["entrypoint=main,tests"])
+    check both.code == 0
+    check entryLine("main", true, clispecBy) in both.entries
+    check both.entries.len == 2
+    let bothExe = scratch / addFileExt("entrypoints_tests", ExeExt)
+    let ids = note(bothExe).ids
+    check ids.len == 2
+    check testProtocol in ids
+    check "complete-request/1" in ids
+    check run(bothExe, "build").output == "ran\n"
 
   test "with nim-entrypoints' main: one entry, main":
     let e = compiled("combine_entrypoints", true)
@@ -401,7 +611,7 @@ suite "test_cs_m14_r12_program_note":
   test "a non-combinable entry with the statement stops, either order":
     for (name, line) in [("combine_sole_after", "(11, 7)"),
                          ("combine_sole_before", "(9, 7)")]:
-      for defines in [newSeq[string](), @["entrypoint=tests"]]:
+      for defines in [newSeq[string](), @["entrypoint=main,tests"]]:
         checkpoint(name & " " & $defines)
         let r = compiled(name, false, defines)
         check r.code != 0
@@ -421,13 +631,77 @@ suite "test_cs_m14_r12_program_note":
           "own, one that does not also have the entry point 'main' " &
           "declared by " & clispecBy) in r.text
 
+  test "a test-only build with a non-combinable entry compiles, either order":
+    for name in ["combine_sole_after", "combine_sole_before"]:
+      checkpoint(name)
+      let r = compiled(name, false, ["entrypoint=tests"])
+      check r.code == 0
+      check clispecBy notin r.text
+      let exe = scratch / addFileExt(name, ExeExt)
+      let n = note(exe)
+      check n.ids == @[testProtocol]
+      check n.documents.len == 1
+      check run(exe).output.startsWith("SOLE\n")
+
   test "the control: the non-combinable library alone builds":
     let e = compiled("combine_sole_alone", false, ["entrypoint=tests"])
     check e.code == 0
     check e.entries == @[entryLine("tests", false, soleBy)]
     let exe = scratch / addFileExt("combine_sole_alone", ExeExt)
-    check note(exe).ids == @["test/1"]
+    check note(exe).ids == @[testProtocol]
     check run(exe).output == "SOLE a\n"
+
+  test "std/unittest tests with the statement, under each compiler":
+    var withMode = 0
+    for nim in compilers():
+      checkpoint(nim)
+      let mode = unittestHasTestOnlyMode(nim)
+      echo "  (", nim, ": std/unittest ",
+        (if mode: "has a" else: "has no"), " test-only mode)"
+      if mode:
+        inc withMode
+      let tests = compiled("unittest_tests", false, ["entrypoint=tests"],
+        nim = nim)
+      check tests.code == 0
+      check clispecBy notin tests.text
+      if tests.code != 0:
+        continue
+      let exe = scratch / addFileExt("unittest_tests", ExeExt)
+      # The compiler's std/unittest may answer a test protocol this reader
+      # does not know, so every well-formed id is read.
+      let n = readExecProtocols(exe, ReadOptions(acceptUnknownIds: true))
+      checkpoint("ids " & $n.ids & ", entries " & $tests.entries)
+      echo "  (test-only build: note ", n.ids, ", entries ", tests.entries,
+        ")"
+      check "complete-request/1" notin n.ids
+      if mode:
+        check tests.entries.len == 1
+        if tests.entries.len == 1:
+          check tests.entries[0].startsWith("ENTRY tests combinable=false ")
+        check n.ids.len == 1
+        if n.ids.len == 1:
+          check n.ids[0].startsWith("test/")
+        check n.documents.len == 1
+      else:
+        check tests.entries.len == 0
+        check n.documents.len == 0
+      # The classic build declares main and lists the id.
+      let classic = compiled("unittest_tests", false, nim = nim)
+      check classic.code == 0
+      check classic.entries == @[entryLine("main", true, clispecBy)]
+      check note(exe).ids == @["complete-request/1"]
+    echo "  (", withMode, " compiler(s) with a test-only std/unittest)"
+    if withMode == 0:
+      # Without such a compiler the leg above checked only that a
+      # test-only build declares nothing; the combination with a
+      # test-only std/unittest, whose tests entry cannot be combined, was
+      # not compiled. Say so, and fail when the run requires that leg.
+      echo "SKIP-LOUD: std/unittest test-only leg: no compiler of this ",
+        "run has a test-only std/unittest (add one to CLISPEC_EXTRA_NIM); ",
+        "this leg did NOT run"
+      checkpoint("CLISPEC_TEST_REQUIRE=" & getEnv("CLISPEC_TEST_REQUIRE"))
+      check "unittest-test-only" notin
+        getEnv("CLISPEC_TEST_REQUIRE").split(',')
 
   test "the statement refuses what is not a description at compile time":
     for (name, message) in [

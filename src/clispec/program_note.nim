@@ -31,7 +31,9 @@
 ##     Tool.printError(e)
 ##     quit e.exitCode
 ##
-## ``cliOwnCommandLine(Tool)`` then does three things in the program:
+## ``cliOwnCommandLine(Tool)`` then does three things in the program, in
+## every build that holds the entry point ``main`` (see "Builds without
+## ``main``" below):
 ##
 ## * It declares the program's own command line as the entry point
 ##   ``main`` in nim-exec-protocols' registry (``addProgramEntry``), as one
@@ -41,9 +43,7 @@
 ##   framework that owns a test program's arguments, say) stops the compile
 ##   when it meets this one, in either order, with a message that names
 ##   both. nim-entrypoints' ``main:`` declares the same ``main``, and the
-##   two are one entry. This happens whatever entries the build holds,
-##   since ``load`` reads the program's arguments wherever the program
-##   calls it.
+##   two are one entry.
 ## * It lists ``complete-request/1`` in the program's one note. It adds the
 ##   id to the program's ids in nim-exec-protocols' registry
 ##   (``addProgramProtocol``), which the libraries that answer protocols on
@@ -83,10 +83,33 @@
 ##   writes the note. ``main:`` then writes nothing more when the binary
 ##   answers exactly the ids that note lists (``main`` alone), and the
 ##   program still carries one note. When the binary would answer more (an
-##   entry's id, such as the tests entry's ``test/1``), the compile stops at
+##   entry's id, such as the tests entry's ``test/2``), the compile stops at
 ##   ``main:`` with a message that names this statement and says to import
 ##   ``entrypoints`` before it. ``main:`` itself refuses an id added after
 ##   it.
+##
+## Builds without ``main``
+## =======================
+##
+## An entry point is declared only when the build compiles it in. A build
+## chooses its entries with nim-entrypoints' defines, and clispec reads them
+## the way nim-entrypoints does (``cliBuildHoldsMain``): the build holds
+## ``main`` when it names no entries (no ``-d:entrypoint``), when its
+## ``-d:entrypoint=<name>[,<name>...]`` list names ``main``
+## (``-d:entrypoint=main,tests`` included), and under
+## ``-d:entrypointRuntime=off`` without a list. A test-only build
+## (``-d:entrypoint=tests``, or ``-d:testutils_test_build`` without
+## ``-d:entrypoint``) holds no ``main``: its arguments belong to its tests
+## entry. In such a build
+## ``cliOwnCommandLine`` declares no entry, adds no id, writes no note and
+## refuses nothing, so a test framework whose tests entry cannot be combined
+## with any other entry point compiles with it, and the program's note is
+## the test framework's, or nim-entrypoints'. This holds with or without
+## nim-entrypoints in the program. A bare ``-d:entrypoint`` names no entry
+## and stops the compile at the statement. ``load`` does not read these
+## defines: it answers the completion word, and
+## ``--exec-protocol=complete-request/1``, in every build, wherever the
+## program calls it.
 ##
 ## A program that imports nim-entrypoints and has no ``main:`` block has no
 ## note. A description that is not named this way (another program's
@@ -138,6 +161,52 @@ proc cliRefuseUnansweredProtocol*(answered: openArray[string];
       discard
     quit(exitUsage)
 
+func cliBuildHoldsMain*(entrypoint, entrypointRuntime: string;
+                        testutilsTestBuild: bool): bool =
+  ## Whether a build holds the entry point ``main``, given the values of its
+  ## defines ``-d:entrypoint`` and ``-d:entrypointRuntime`` ("" when not
+  ## given) and whether it has ``-d:testutils_test_build``. The rule is
+  ## nim-entrypoints' (its ``enabledEntries``), so the two libraries agree
+  ## on every build:
+  ##
+  ## * a ``-d:entrypoint`` list holds ``main`` when one of its names,
+  ##   stripped of whitespace, is ``main`` (``main``, ``main,tests``, ...),
+  ##   and not otherwise (``tests``); the list decides whatever else is
+  ##   given;
+  ## * without a list, ``-d:entrypointRuntime=off`` is
+  ##   ``-d:entrypoint=main``;
+  ## * ``-d:testutils_test_build`` without either is
+  ##   ``-d:entrypoint=tests``;
+  ## * a build that names no entries holds ``main``.
+  ##
+  ## nim-entrypoints refuses some spellings when a program imports it (an
+  ## empty or repeated name in the list, a list of several names without
+  ## ``main``, ``-d:entrypointRuntime`` with any value but ``off`` or beside
+  ## a list other than ``main``, a bare ``-d:entrypoint``). This function
+  ## refuses none of them and reads each by the rules above, so a program
+  ## without nim-entrypoints compiles with them. ``cliOwnCommandLine``
+  ## refuses only a bare ``-d:entrypoint``, whose value (``true``) names no
+  ## entry and would otherwise read as a build without ``main``.
+  if entrypoint.len > 0:
+    for part in entrypoint.split(','):
+      if part.strip() == "main":
+        return true
+    return false
+  if entrypointRuntime == "off":
+    return true
+  not testutilsTestBuild
+
+const
+  cliEntrypointDefine {.strdefine: "entrypoint".} = ""
+    ## nim-entrypoints' ``-d:entrypoint=<name>[,<name>...]``.
+  cliEntrypointRuntimeDefine {.strdefine: "entrypointRuntime".} = ""
+    ## nim-entrypoints' ``-d:entrypointRuntime=off``.
+  cliOwnCommandLineInBuild* = cliBuildHoldsMain(cliEntrypointDefine,
+    cliEntrypointRuntimeDefine, defined(testutils_test_build))
+    ## Whether this build holds the entry point ``main``, so that
+    ## ``cliOwnCommandLine`` declares it, adds its id and writes the note
+    ## (``cliBuildHoldsMain`` over this build's defines).
+
 const cliOwnCommandLineBy* =
   "clispec's cliOwnCommandLine (clispec/program_note)"
   ## How ``cliOwnCommandLine`` names itself when it declares the entry
@@ -150,7 +219,21 @@ macro cliOwnNote(completion: static bool; T: untyped): untyped =
   ## module it is never expanded and adds nothing to the program's ids).
   ## Declares the entry ``main``, then adds the ids to the program's ids
   ## and, when no library owns the note, writes it and refuses the ids it
-  ## does not list.
+  ## does not list. In a build that does not hold ``main`` it does none of
+  ## this (``cliOwnCommandLineInBuild``).
+  when cliEntrypointDefine == "true":
+    # What Nim gives a bare `-d:entrypoint`; nim-entrypoints refuses it with
+    # the same words, and a program without nim-entrypoints must not read
+    # it as a build without `main` in silence.
+    error("-d:entrypoint needs a name: -d:entrypoint=<name>[,<name>...]", T)
+  if not cliOwnCommandLineInBuild:
+    # A build without `main` (a test-only build): the program's arguments
+    # belong to another entry, so clispec declares no entry, adds no id
+    # and writes no note. An entry is declared only when it is compiled in.
+    # (`if`, not `when`: a `when` would leave the rest of this body
+    # unreachable in such a build, and the compiler would warn about it in
+    # every program that imports this module.)
+    return newStmtList()
   # The program's own command line is its `main` entry point, and it can
   # share the executable with other entry points: nim-entrypoints' `main`
   # is the same entry. It is declared first, before any id is added or the

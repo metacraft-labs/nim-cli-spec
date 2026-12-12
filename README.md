@@ -2344,7 +2344,8 @@ assert readExecProtocols(getAppFilename()).ids == @["complete-request/1"]
 ```
 
 `cliOwnCommandLine(Tool)` does three things when its module is the program's
-main module, and nothing in any other module:
+main module and the build holds the entry point `main` (see below), and
+nothing otherwise:
 
 - It declares the program's own command line as the entry point `main`, one
   that can share the executable with other entry points (see below).
@@ -2378,19 +2379,18 @@ that nim-entrypoints will come, so clispec writes the note; `main:` then
 writes nothing more when the binary answers only the ids that note lists,
 and stops the compile, naming the statement and saying to import
 `entrypoints` before it, when the binary would answer more (the tests
-entry's `test/1`, say).
+entry's `test/2`, say).
 
 **Entry points.** Every library that puts an entry point in a program (the
 program's own command line, nim-entrypoints' entries, a test framework that
 owns a test program's arguments) declares it in nim-exec-protocols'
 registry, with whether it can be combined with other entry points in one
-executable. `cliOwnCommandLine` declares `main`, combinable, in every build,
-before it adds an id or writes the note: `load` reads the program's
-arguments wherever the program calls it. nim-entrypoints' `main:` declares
-the same `main`, and the two are one entry. An entry point that cannot be
-combined with any other stops the compile when it meets this one, in either
-order, and the message names both, the statements that declared them and
-where:
+executable. `cliOwnCommandLine` declares `main`, combinable, before it adds
+an id or writes the note, in every build that holds `main`.
+nim-entrypoints' `main:` declares the same `main`, and the two are one
+entry. An entry point that cannot be combined with any other stops the
+compile when it meets this one, in either order, and the message names
+both, the statements that declared them and where:
 
 ```
 exec_protocols: sole's suite (sole) declares the entry point 'tests' at
@@ -2401,6 +2401,22 @@ executable; give it an executable of its own, one that does not also have
 the entry point 'main' declared by clispec's cliOwnCommandLine
 (clispec/program_note)
 ```
+
+An entry point is declared only when the build compiles it in. Builds
+choose their entries with nim-entrypoints' defines, and clispec reads them
+the same way (`cliBuildHoldsMain`): a build holds `main` when it names no
+entries, when its `-d:entrypoint=<name>[,<name>...]` list names `main`
+(`-d:entrypoint=main,tests` included), and under `-d:entrypointRuntime=off`
+without a list. A test-only build (`-d:entrypoint=tests`, or
+`-d:testutils_test_build` without `-d:entrypoint`) holds no `main`: its
+arguments belong to its tests.
+There `cliOwnCommandLine` declares no entry, adds no id, writes no note and
+refuses nothing, so the program compiles with a test framework whose tests
+entry cannot be combined with any other, and its note is the test
+framework's (or nim-entrypoints'), listing the test protocol alone. A bare
+`-d:entrypoint` names no entry and stops the compile. `load` does not read
+these defines: it answers the completion word and
+`--exec-protocol=complete-request/1` in every build.
 
 ### How parsing is layered
 
