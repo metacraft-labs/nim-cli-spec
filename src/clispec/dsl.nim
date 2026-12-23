@@ -28,7 +28,10 @@
 ##   ``required = true|false`` (it is required unless it says otherwise or
 ##   has a ``default``), ``rest = true|false`` (the rest of the command
 ##   line, ``CliParam.rest``), ``afterSeparator = true|false`` (the words
-##   after ``--``, ``CliParam.afterSeparator``) and, on either of those or
+##   after ``--``, ``CliParam.afterSeparator``), on an optional
+##   ``afterSeparator`` positional ``requiredAfterSeparator = true|false``
+##   (a ``--`` that starts it needs a word after it,
+##   ``CliParam.requiredAfterSeparator``) and, on either of those or
 ##   on a ``repeated`` positional (for its words after ``--`` only),
 ##   ``completeAs = command`` or ``completeAs = argumentsOf(<positional>)``
 ##   (the words are another command's, which completion hands back to the
@@ -689,7 +692,8 @@ const
   flagOnlyParamKeys = ["short", "optionalvalue", "negatable", "counted",
     "acceptsnextword", "refusefalse", "alsosets"]
     ## The named arguments only a flag takes, normalised.
-  positionalOnlyParamKeys = ["rest", "afterseparator", "completeas"]
+  positionalOnlyParamKeys = ["rest", "afterseparator",
+    "requiredafterseparator", "completeas"]
     ## The named arguments only a positional takes and that a flag must not
     ## pass to an extension, normalised.
 
@@ -859,7 +863,7 @@ proc parseCliParam*[P](node: NimNode;
   var keyNode, envNode, defaultNode, perSourceNode: NimNode = nil
   var acceptsNextWordNode, refuseFalseNode, restNode: NimNode = nil
   var afterSeparatorNode, separatorNode, sourcesNode: NimNode = nil
-  var completeAsNode: NimNode = nil
+  var completeAsNode, requiredAfterSeparatorNode: NimNode = nil
   for i in 2 ..< node.len:
     let arg = node[i]
     if arg.kind != nnkExprEqExpr:
@@ -898,6 +902,9 @@ proc parseCliParam*[P](node: NimNode;
     of "afterseparator":
       result.afterSeparator = strictBoolLit(value, name, spelled)
       afterSeparatorNode = arg
+    of "requiredafterseparator":
+      result.requiredAfterSeparator = strictBoolLit(value, name, spelled)
+      requiredAfterSeparatorNode = arg
     of "refusefalse":
       result.refuseFalse = strictBoolLit(value, name, spelled)
       refuseFalseNode = arg
@@ -1110,6 +1117,17 @@ proc parseCliParam*[P](node: NimNode;
     if csCli notin result.sources:
       cliParamError(name, "afterSeparator takes the words after -- on " &
         "the command line, but `sources` exclude cli", sourcesNode)
+  if result.requiredAfterSeparator:
+    # A ``--`` that starts the positional must be followed by a word; the
+    # positional itself stays optional, so a line without ``--`` is valid.
+    if not result.afterSeparator:
+      cliParamError(name, "requiredAfterSeparator applies to an " &
+        "afterSeparator positional: it asks for a word after the -- " &
+        "that starts it", requiredAfterSeparatorNode)
+    if result.required:
+      cliParamError(name, "requiredAfterSeparator applies to an optional " &
+        "positional (required = false or a default): a required one " &
+        "already needs a word after --", requiredAfterSeparatorNode)
   if result.completeAs != ccaValues and not result.rest and
       not result.afterSeparator and not result.repeated:
     # Only the tail of a command line can be another command's: a word in

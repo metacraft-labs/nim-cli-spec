@@ -68,6 +68,10 @@ type
     afterSeparator*: bool
       ## ``afterSeparator = true``: the words after ``--``
       ## (``CliParam.afterSeparator``).
+    requiredAfterSeparator*: bool
+      ## ``requiredAfterSeparator = true``: a ``--`` that starts this
+      ## positional needs a word after it
+      ## (``CliParam.requiredAfterSeparator``).
     completeAs*: CliCompleteAs
       ## ``completeAs`` (``CliParam.completeAs``): what the words of a
       ## ``rest`` or ``afterSeparator`` positional are to completion.
@@ -277,6 +281,7 @@ func toGrammarParam[P](p: CliParam[P]; declaredBy: int): CliGrammarParam =
     format: p.format, alias: stripAlias(p.alias), short: p.short,
     required: p.required, repeated: p.repeated, position: p.position,
     rest: p.rest, afterSeparator: p.afterSeparator,
+    requiredAfterSeparator: p.requiredAfterSeparator,
     completeAs: p.completeAs, completeAsOf: -1,
     negatable: p.negatable, counted: p.counted,
     hasOptionalValue: p.optionalValue.isSet, separator: p.separator,

@@ -182,7 +182,9 @@
 ## sets a mode other than ``exact``). A positional declared ``rest = true``
 ## has ``"rest": true`` after its ``position`` (the key is absent
 ## otherwise), one declared ``afterSeparator = true`` has
-## ``"afterSeparator": true`` there (likewise absent otherwise), one
+## ``"afterSeparator": true`` there (likewise absent otherwise; one
+## declared ``requiredAfterSeparator = true`` also has
+## ``"requiredAfterSeparator": true``), one
 ## declared ``completeAs = command`` has ``"completeAs": "command"`` after
 ## those, and one declared ``completeAs = argumentsOf(<name>)`` has
 ## ``"completeAs": "argumentsOf", "completeAsOf": "<name>"`` (both absent
@@ -1030,6 +1032,8 @@ func paramJson(g: CliGrammar; p: CliGrammarParam): JsonNode =
       result["rest"] = %true
     if p.afterSeparator:
       result["afterSeparator"] = %true
+    if p.requiredAfterSeparator:
+      result["requiredAfterSeparator"] = %true
     case p.completeAs
     of ccaValues: discard
     of ccaCommand:

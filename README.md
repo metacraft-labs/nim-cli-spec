@@ -202,6 +202,19 @@ that is not a `seq`, together with `rest`, `repeated` or `separator`, with
 command (so on two positionals of one command), or under `parsing
 loneDashesAreFlags` (where `--` ends nothing) is a compile error.
 
+An optional `afterSeparator` positional is empty both without `--` and
+with a bare `--`: the program cannot tell `exec` from `exec --`. When a
+`--` must introduce something, declare it `requiredAfterSeparator = true`
+as well: the positional stays optional, so `exec` leaves it empty, but
+`exec --` with nothing after the `--` is `cekMissingRequired` (exit `2`),
+naming the positional, with the argv index of that `--`. The empty word
+counts as a word (`exec -- ""`), and a `--` that is a flag's value is never
+refused. The check reads the command line alone. The JSON marks it
+`"requiredAfterSeparator": true`, and the canonical command line never
+writes a lone `--` for it. Declaring it on a parameter that is not an
+`afterSeparator` positional, on a required one (which already needs a word
+after `--`), or set to anything but `true` or `false` is a compile error.
+
 A command takes `help`, `longHelp`, `aliases` and `visibility` in its head
 (`subcmd "build", help = "...", aliases = ["b"]:`, `call(help = "..."):`),
 and a subcommand `shadowedByWord = true` (see `helpWord` below) and

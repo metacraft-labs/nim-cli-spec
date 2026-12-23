@@ -945,6 +945,8 @@ proc cliTokenize*(g: CliGrammar; argv: openArray[string];
 
   descend()
   var terminated = false
+  var separatorAt = -1
+    ## The argv index of the ``--`` that set ``terminated``.
   var i = 0
 
   while i < argv.len:
@@ -976,6 +978,7 @@ proc cliTokenize*(g: CliGrammar; argv: openArray[string];
     let isFlagWord = not terminated and word.len > 1 and word[0] == '-'
     if not terminated and word == "--":
       terminated = true
+      separatorAt = i
       inc i
       continue
     if not isFlagWord:
@@ -1217,6 +1220,14 @@ proc cliTokenize*(g: CliGrammar; argv: openArray[string];
   if next < positionals.len:
     fail(cekUnexpectedPositional, positionals[next].index,
       positionals[next].word)
+  # ``requiredAfterSeparator``: the command line has the ``--`` that starts
+  # the positional (the command that runs read it, or its parent passed the
+  # words after its own ``--`` to this ``call:``) and no word after it.
+  if terminated:
+    let sepId = cliAfterSeparatorParam(g, node)
+    if sepId >= 0 and g.params[sepId].requiredAfterSeparator and
+        candidates[sepId].len == 0:
+      fail(cekMissingRequired, separatorAt, cliDisplayName(g.params[sepId]))
   result.selected = selected
   result.candidates = candidates
 

@@ -16,7 +16,13 @@
 ## * required and optional forms, a list positional before it, a nested
 ##   subcommand and a ``call:`` beside subcommands;
 ## * help (``[-- <command>...]``, ``-- <command>...`` when required), the
-##   ``clispec-help/1`` JSON, the grammar, and completion after ``--``.
+##   ``clispec-help/1`` JSON, the grammar, and completion after ``--``;
+## * ``requiredAfterSeparator = true``: the positional stays optional, but a
+##   ``--`` that starts it with nothing after it is ``cekMissingRequired``
+##   (so a program whose ``--`` introduces a command can refuse a bare
+##   ``--``), while without the attribute a bare ``--`` stays unobservable;
+##   the canonical command line never writes a bare ``--``. A command line
+##   that cannot tell a bare ``--`` from no ``--`` is the case this covers.
 ##
 ## The declaration errors are compile-time fixtures in
 ## ``tests/fixtures/cs_m2_invalid/after_separator_*.nim``, run by
@@ -70,6 +76,19 @@ cliProgram(Launch, "launch"):
     boolFlag dryRun is bool
     pos args is seq[string], required = false, afterSeparator = true,
       complete = commandWords
+
+cliProgram(Shell, "shell"):
+  flag root is string, short = 'r', default = "", help = "Work root"
+  pos selector is string, required = false
+  pos command is seq[string], required = false, afterSeparator = true,
+    requiredAfterSeparator = true, help = "The command to run"
+
+cliProgram(Spawn, "spawn"):
+  subcmd "list":
+    discard
+  call:
+    pos args is seq[string], required = false, afterSeparator = true,
+      requiredAfterSeparator = true
 
 proc usageErrorOf(body: proc ()): ref CliUsageError =
   try:
@@ -299,3 +318,71 @@ suite "test_cs_m6_after_separator":
     check values(Tool.complete(@["dev", "exec", "--", "l"])) == @["ls"]
     check values(Launch.complete(@["--", ""])) == @["ls", "-la", "make"]
     check values(Launch.complete(@[""])) == @["list"]
+
+  test "requiredAfterSeparator: a bare -- is a usage error, no -- is not":
+    # Without ``--`` the positional is optional and empty.
+    for argv in [newSeq[string](), @["proj"], @["-r", "/w", "proj"],
+                 @["--root", "--"], @["--root=--", "proj"]]:
+      checkpoint(argv.join(" "))
+      check Shell.load(argv).command.len == 0
+    check Shell.load(@["--root", "--"]).root == "--"
+    # A ``--`` followed by a word, the empty word and a later ``--``
+    # included.
+    check Shell.load(@["--", "ls"]).command == @["ls"]
+    check Shell.load(@["--", ""]).command == @[""]
+    check Shell.load(@["--", "--"]).command == @["--"]
+    check Shell.load(@["--root", "--", "--", "x"]).command == @["x"]
+    # A ``--`` that starts it and nothing after it.
+    for (argv, at) in [(@["--"], 0), (@["proj", "--"], 1),
+                       (@["-r", "/w", "--"], 2), (@["--root", "--", "--"], 2),
+                       (@["--root=--", "proj", "--"], 2)]:
+      checkpoint(argv.join(" "))
+      let e = usageError(proc () = discard Shell.load(argv))
+      check e.kind == cekMissingRequired
+      check e.spelling == "<command>"
+      check e.argvIndex == at
+      check e.exitCode == 2
+    # A call: beside subcommands, whose parent reads the ``--``.
+    check Spawn.load(@["--", "x"]).call.args == @["x"]
+    check Spawn.load(@["list"]).command == SpawnCommand.list
+    check Spawn.load(@[]).command == SpawnCommand.call
+    check usageError(proc () = discard Spawn.load(@["--"])).kind ==
+      cekMissingRequired
+    # Without the attribute a bare ``--`` is still unobservable.
+    check Exec.load(@["proj", "--"]).command.len == 0
+    check Launch.load(@["--"]).call.args.len == 0
+
+  test "requiredAfterSeparator: the model, the JSON and the canonical line":
+    let gr = Shell.cliGrammar
+    check gr.params[idOf(gr, "command")].requiredAfterSeparator
+    check not gr.params[idOf(gr, "command")].required
+    check not Exec.cliGrammar.params[idOf(Exec.cliGrammar,
+      "command")].requiredAfterSeparator
+    for p in Shell.cliModel.root.params:
+      check p.requiredAfterSeparator == (p.name == "command")
+    for p in parseJson(Shell.helpJson())["command"]["parameters"]:
+      if p["name"].getStr == "command":
+        check p["requiredAfterSeparator"].getBool
+      else:
+        check not p.hasKey("requiredAfterSeparator")
+    for p in parseJson(Exec.helpJson())["command"]["parameters"]:
+      check not p.hasKey("requiredAfterSeparator")
+    # Help shows the positional as optional, with a word after ``--``.
+    check "Usage: shell [options] [<selector>] [-- <command>...]" in
+      Shell.helpText()
+    # The canonical command line reads back to the same values and never
+    # ends in a bare ``--``, which this positional refuses.
+    for argv in [newSeq[string](), @["proj"], @["--root", "--"],
+                 @["-r", "--", "proj"], @["--", "ls"], @["--", ""],
+                 @["proj", "--", "--", "-x"], @["--root", "--", "--", "x"]]:
+      checkpoint(argv.join(" "))
+      let canon = Shell.canonicalArgv(argv)
+      checkpoint("canonical: " & canon.join(" "))
+      check canon.len == 0 or canon[^1] != "--" or
+        Shell.load(argv).command.len > 0
+      let a = Shell.load(argv)
+      let b = Shell.load(canon)
+      check b.root == a.root
+      check b.selector == a.selector
+      check b.command == a.command
+      check Shell.canonicalArgv(canon) == canon

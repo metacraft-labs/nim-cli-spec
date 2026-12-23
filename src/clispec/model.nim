@@ -463,6 +463,12 @@ type
       ## command): the words after the ``--`` that ends the command's flags,
       ## exactly as written (a later ``--`` and words that look like flags
       ## included). No word before that ``--`` fills it.
+    requiredAfterSeparator*: bool
+      ## ``requiredAfterSeparator = true`` (an optional ``afterSeparator``
+      ## positional): without ``--`` it is optional, but a ``--`` that
+      ## starts it must be followed by at least one word, or the line is
+      ## ``cekMissingRequired``. A bare ``--`` is otherwise unobservable:
+      ## the positional is empty with it and without it.
     completeAs*: CliCompleteAs
       ## ``completeAs = command`` or ``completeAs = argumentsOf(<name>)`` (a
       ## ``rest`` or ``afterSeparator`` positional): its words are another
