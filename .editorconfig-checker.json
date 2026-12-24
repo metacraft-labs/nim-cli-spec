@@ -1,0 +1,4 @@
+{
+  "//": "editorconfig-checker config. tests/fixtures/cs_m5c_colour/goldens/ holds byte-exact expected terminal output (help screens with aligned columns); the colour tests compare against it exactly, so its indentation is data, not style, and re-indenting it would break those tests. Only that directory is excluded; every check stays on for everything else.",
+  "Exclude": ["^tests/fixtures/cs_m5c_colour/goldens/"]
+}
