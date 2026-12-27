@@ -70,9 +70,10 @@
 ##
 ## The function is pure and imports nothing (``find`` and ``in`` are the
 ## system module's); ``clispec/errors`` and
-## ``clispec/config_check`` call it for every word they quote, and a
-## program that prints a usage error's ``spelling`` or ``value`` itself
-## calls it too.
+## ``clispec/config_check`` call it for every word they quote. A program
+## that prints a usage error's ``spelling`` or ``value`` itself calls
+## ``cliShownWord`` (``clispec/errors``), which applies this rule and then
+## escapes the control characters.
 
 const
   CliRedactedMark* = "***"

@@ -89,16 +89,20 @@
 ## What a message shows of a word
 ## ===============================
 ##
-## A message quotes the word it refuses as ``cliShownWord`` gives it, which
-## is ``cliRedactWord`` (``clispec/redact``): the login, the query values and
-## the fragment of a URL in the word are written ``***``, the rest as typed,
-## so a URL typed in the wrong place does not put its login on the terminal
-## or in a log. This holds for ``msg`` and for the printed block. The error
-## object's ``spelling`` and ``value`` keep the word as typed, for the
-## program; a program that prints them itself passes them through
-## ``cliShownWord``. An unknown flag written with a value is redacted as
-## the whole word it was typed as (``cliShownFlag``), since the parser cuts
-## it at its first ``=`` and a URL's login can span the cut.
+## A message quotes the word it refuses as ``cliShownWord`` gives it: first
+## ``cliRedactWord`` (``clispec/redact``), so the login, the query values and
+## the fragment of a URL in the word are written ``***`` and a URL typed in
+## the wrong place does not put its login on the terminal or in a log; then
+## ``cliEscapeWord``, so each control character in it is written as an
+## escape (``\e``, ``\r``, ``\n``, ``\t``, otherwise ``\xNN``) and the
+## message stays on one line and carries no terminal sequence from the
+## argument. Styling comes last. This holds for ``msg`` and for the printed
+## block. The error object's ``spelling`` and ``value`` keep the word as
+## typed, for the program; a program that prints them itself passes them
+## through ``cliShownWord``. An unknown flag written with a value is
+## redacted as the word it was typed as (``cliShownFlag``): the parser cuts
+## it at its first ``=`` (or ``:`` under ``colonValues``), records that
+## separator on the error, and a URL's login can span the cut.
 ##
 ## Retired spellings
 ## =================
@@ -303,10 +307,80 @@ func cliCommandDisplay*(program: string; path: openArray[string]): string =
   if words.len == 0: "the root command"
   else: "'" & words.join(" ") & "'"
 
+func cliEscapeWord*(word: string): string =
+  ## ``word`` as a usage error quotes it: as typed, except that each control
+  ## character in it (below ``0x20``, ``0x7F``, and the C1 range
+  ## U+0080..U+009F) is written as an escape -- ``\e``, ``\r``, ``\n``,
+  ## ``\t``, otherwise ``\xNN`` -- so that the message stays on one line and
+  ## carries no terminal control sequence taken from the argument. The rule
+  ## reads the word as UTF-8 and assumes a terminal that decodes UTF-8: a
+  ## valid character is kept whatever its bytes. A byte in ``0x80 .. 0x9F``
+  ## that is not part of a valid UTF-8 sequence (RFC 3629 § 4,
+  ## https://www.rfc-editor.org/rfc/rfc3629#section-4: no overlong form, no
+  ## surrogate, nothing above U+10FFFF) is no character at all and is escaped
+  ## too, so a decoder that resynchronises on it cannot read a C1 control
+  ## from it. A backslash is left as it is.
+  ## Styling is applied to the escaped word, after escaping, and a URL's
+  ## login is hidden before it (``cliShownWord``).
+  func hex2(b: uint8): string = "\\x" & toHex(b.int, 2)
+  result = newStringOfCap(word.len)
+  var i = 0
+  while i < word.len:
+    let b = uint8(word[i])
+    if b < 0x20'u8 or b == 0x7F'u8:
+      result.add(case b
+        of 0x1B'u8: "\\e"
+        of 0x0D'u8: "\\r"
+        of 0x0A'u8: "\\n"
+        of 0x09'u8: "\\t"
+        else: hex2(b))
+      inc i
+    elif b < 0x80'u8:
+      result.add(word[i])
+      inc i
+    else:
+      let n =
+        if b in 0xC2'u8 .. 0xDF'u8: 2
+        elif b in 0xE0'u8 .. 0xEF'u8: 3
+        elif b in 0xF0'u8 .. 0xF4'u8: 4
+        else: 0
+      var valid = n > 0 and i + n <= word.len
+      if valid:
+        # RFC 3629's limits on the second byte: they rule out overlong
+        # forms (E0, F0), surrogates (ED) and code points above U+10FFFF
+        # (F4); every other continuation byte is 0x80 .. 0xBF.
+        let second = uint8(word[i + 1])
+        valid =
+          case b
+          of 0xE0'u8: second in 0xA0'u8 .. 0xBF'u8
+          of 0xED'u8: second in 0x80'u8 .. 0x9F'u8
+          of 0xF0'u8: second in 0x90'u8 .. 0xBF'u8
+          of 0xF4'u8: second in 0x80'u8 .. 0x8F'u8
+          else: second in 0x80'u8 .. 0xBF'u8
+        for k in 2 ..< n:
+          if uint8(word[i + k]) notin 0x80'u8 .. 0xBF'u8:
+            valid = false
+            break
+      if not valid:
+        # A stray byte: escaped when it is in the C1 range, kept otherwise.
+        if b <= 0x9F'u8: result.add(hex2(b))
+        else: result.add(word[i])
+        inc i
+      elif n == 2 and b == 0xC2'u8 and uint8(word[i + 1]) <= 0x9F'u8:
+        # U+0080 .. U+009F, a C1 control character.
+        result.add(hex2(uint8(word[i + 1])))
+        inc i, 2
+      else:
+        result.add(word[i ..< i + n])
+        inc i, n
+
 func shownAfterRedaction(redacted: string): string =
   ## What is done to a refused word after its redaction and before it is
-  ## styled. Nothing yet: the one place a further transformation goes.
-  redacted
+  ## styled: its control characters are escaped (``cliEscapeWord``). The
+  ## escape comes second, because it writes a backslash, which a login
+  ## without a scheme never holds: escaped first, a control character in a
+  ## login would keep the login from being recognised, and shown.
+  cliEscapeWord(redacted)
 
 func cliShownWord*(word: string): string =
   ## A refused word as a message shows it (see "What a message shows of a

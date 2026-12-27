@@ -14,7 +14,8 @@
 ## ``clispec/completion_register`` writes and removes those files and the
 ## rc or profile blocks that load them. ``clispec/redact`` gives the form
 ## in which an error quotes a word that holds a URL, with its login, query
-## values and fragment hidden (``cliRedactWord``).
+## values and fragment hidden (``cliRedactWord``); ``cliShownWord`` of
+## ``clispec/errors`` escapes the control characters after it.
 ##
 ## This module and every module it re-exports need nothing beyond the
 ## standard library. ``clispec/program_note`` (``cliOwnCommandLine``),

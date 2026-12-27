@@ -30,6 +30,7 @@ task test, "Run the test suite":
             "test_cs_m3_parser_accepts_declared_forms",
             "test_cs_m3_parser_error_taxonomy",
             "test_cs_m3_errors_hide_url_logins",
+            "test_usage_error_escapes_control_characters",
             "test_cs_m3_help_matches_model", "test_readme_examples",
             "test_cs_m4b_convention_conversion",
             "test_cs_m4b_per_source_convention",
