@@ -354,7 +354,9 @@ const runs = [
 
 suite "test_program_carries_no_source_location":
 
-  let scratch = createTempDir(dirMarker & "_", "")
+  # Resolved, since the compiler names the resolved path: on macOS the
+  # temporary directory lies behind a symbolic link.
+  let scratch = expandFilename(createTempDir(dirMarker & "_", ""))
   let dir = scratch / "program"
   let source = dir / (fileStem & ".nim")
   let exe = dir / addFileExt("fx", ExeExt)
