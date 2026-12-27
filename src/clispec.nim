@@ -12,7 +12,9 @@
 ## ``clispec/completion_install`` says where each shell loads an installed
 ## completion script from, for a program's installer, and
 ## ``clispec/completion_register`` writes and removes those files and the
-## rc or profile blocks that load them.
+## rc or profile blocks that load them. ``clispec/redact`` gives the form
+## in which an error quotes a word that holds a URL, with its login, query
+## values and fragment hidden (``cliRedactWord``).
 ##
 ## This module and every module it re-exports need nothing beyond the
 ## standard library. ``clispec/program_note`` (``cliOwnCommandLine``),
@@ -26,7 +28,7 @@
 ## delegates the command line to this library.
 import clispec/[model, dsl, errors, values, grammar, help, parser, program,
   candidates, completers, completion, completion_scripts, completion_install,
-  completion_register, styles, render, config_check, splice]
+  completion_register, styles, render, config_check, splice, redact]
 export model, dsl, errors, values, grammar, help, parser, program, candidates,
   completers, completion, completion_scripts, completion_install,
-  completion_register, styles, render, config_check, splice
+  completion_register, styles, render, config_check, splice, redact

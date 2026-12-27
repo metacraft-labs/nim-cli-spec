@@ -1208,6 +1208,28 @@ environment says where (`invalid value 'many' for '--jobs' of 'tool' (from
 environment variable TOOL_JOBS); expected an integer`), in `source` as well;
 its argv index is -1.
 
+A wording quotes a word that holds a URL with the URL's login, query values
+and fragment written `***`, so a URL typed in the wrong place does not put
+its login on the terminal or in a log: `unexpected argument
+'https://***@example.com/repo?token=***' for 'tool build'`. The scheme,
+host, port, path and query names stay, so the word is still recognisable. A
+login written without a scheme is hidden the same way: `***@host:3128` for
+`user:password@host:3128`, and `***@example.com:org/repo` for the scp form
+`git@example.com:org/repo`. Every other word is quoted as typed: ordinary
+words with a colon (`suite::name`, `key:value`, `C:\dir\file`, `12:30`),
+e-mail addresses, package specifiers, versions and image digests
+(`hdf5@1.10:1.12`, `npm:chalk@5.3.0`, `npm:@types/node`,
+`nginx:1.25@sha256:…`), Windows file URLs (`file:///C:/…`) and an `@` in a
+URL's path (`/@scope/pkg`, `/npm/react@18`). The error's `spelling` and
+`value` keep the word as typed, for the program to use; a program that
+prints them itself passes them through `cliShownWord`, the function the
+wordings use (`cliRedactWord`; `clispec/redact` gives the rule in full). An
+unknown flag written with a value is redacted as the word it was typed as,
+so its name is shown unless a login spans the `=`. The configuration check
+(`cliConfigIssueText`) shows a key and a string value the same way. A
+conflicting-sources error's `detail` is the text of the library that raised
+it and is shown as that library wrote it.
+
 A program prints a usage error with `cliPrintError(e)` (to standard error;
 `cliPrintError(e, stream)` elsewhere) and help with `cliPrintHelp(e)` (to
 standard output), as in the example above, instead of writing `e.msg` and

@@ -69,7 +69,7 @@
 
 import std/[algorithm, macros, strutils, typetraits]
 
-import ./[model, grammar, values]
+import ./[model, grammar, redact, values]
 
 export CliConfigType, cliChoiceTexts, cliChoiceTextsOf, cliIsEnum
 
@@ -171,13 +171,17 @@ type
     kind*: CliConfigIssueKind
     key*: string
       ## The key, segments joined with ``.`` (quoted where a segment needs
-      ## it), as the document spells it.
+      ## it), as the document spells it, each segment redacted first
+      ## (``cliRedactWord``): it is the text the messages quote.
     line*: int
       ## The entry's line, 0 when unknown.
     expected*: string
       ## What would have been accepted.
     found*: string
-      ## What was there.
+      ## What was there, as the message names it: for a wrong type or a value
+      ## outside the set, ``cliConfigFoundText`` (a string shown redacted,
+      ## see ``clispec/redact``); for a wrong schema, the schema as written,
+      ## which the message shows redacted.
     suggestion*: string
       ## For ``cikUnknownKey``: the table's key that differs from this one
       ## only by naming convention, or empty.
@@ -214,6 +218,15 @@ func cliConfigKeyText*(segments: openArray[string]): string =
       if ch notin {'a'..'z', 'A'..'Z', '0'..'9', '_', '-'}:
         bare = false
     if bare: result.add(s) else: result.add(escape(s))
+
+func issueKeyText(segments: openArray[string]): string =
+  ## A key as an issue names it: ``cliConfigKeyText`` of its segments, each
+  ## redacted first (``cliRedactWord``), so a login in a quoted key is hidden
+  ## before the quoting escapes it.
+  var shown: seq[string] = @[]
+  for s in segments:
+    shown.add(cliRedactWord(s))
+  cliConfigKeyText(shown)
 
 func lowerBound(xs: openArray[string]; x: string): int =
   var lo = 0
@@ -313,9 +326,12 @@ func cliConfigExpectedText*(e: CliConfigTableEntry): string =
 
 func cliConfigFoundText*(v: CliConfigValue): string =
   ## A value as a message names it: ``the string "x"``, ``an integer 4``,
-  ## ``a table``.
+  ## ``a table``. A string is shown as ``cliRedactWord`` gives it, so the
+  ## login, query values and fragment of a URL in it are written ``***``
+  ## (``clispec/redact``): a configuration file can hold one as well as a
+  ## command line.
   case v.kind
-  of ccvString: "the string " & escape(v.text)
+  of ccvString: "the string " & escape(cliRedactWord(v.text))
   of ccvInteger, ccvFloat, ccvBool, ccvDateTime: $v.kind & " " & v.text
   else: $v.kind
 
@@ -351,7 +367,7 @@ func cliCheckEntry*(t: CliConfigTable; segments: openArray[string];
   ## Returns an issue of kind ``cikNone`` when the entry fits; the
   ## top-level ``schema`` string and the ``extensions`` table of a clispec
   ## file always do here (``cliValidateDocument`` checks the schema).
-  result = CliConfigIssue(kind: cikNone, key: cliConfigKeyText(segments),
+  result = CliConfigIssue(kind: cikNone, key: issueKeyText(segments),
     line: line)
   if segments.len == 0:
     return
@@ -369,7 +385,7 @@ func cliCheckEntry*(t: CliConfigTable; segments: openArray[string];
       let k = entryIndex(t, orderOf(segments[0 ..< n]))
       if k >= 0:
         result.kind = cikWrongType
-        result.key = cliConfigKeyText(segments[0 ..< n])
+        result.key = issueKeyText(segments[0 ..< n])
         result.expected = cliConfigExpectedText(t.entries[k])
         result.found = "a table"
         return
@@ -420,14 +436,16 @@ func cliConfigIssueText*(issue: CliConfigIssue): string =
       (if issue.suggestion.len > 0: " (did you mean '" & issue.suggestion &
         "'?)" else: "")
   of cikWrongType, cikNotAllowed:
-    "key '" & issue.key & "' has " & issue.found & "; expected " &
-      issue.expected
+    "key '" & issue.key & "' has " & issue.found &
+      "; expected " & issue.expected
   of cikMissingSchema:
     "has no top-level `schema` string; expected schema = \"" &
       issue.expected & "\""
   of cikWrongSchema:
-    "declares schema \"" & issue.found & "\"; expected \"" &
-      issue.expected & "\""
+    # ``found`` is the declared schema as written: shown redacted, then
+    # escaped, as a string value is (``cliConfigFoundText``).
+    "declares schema " & escape(cliRedactWord(issue.found)) &
+      "; expected \"" & issue.expected & "\""
 
 func cliConfigIssueMessage*(issue: CliConfigIssue; path: string): string =
   ## An issue as one line naming the document: ``<path>[:<line>]: <text>``.

@@ -75,6 +75,10 @@ finds both).
   wording per kind in `cliErrorMessage`) and `CliHelpRequest`; the
   suggestions (`cliEditDistance`, `cliSuggest`), the error block
   (`cliErrorText`) and the printers `cliPrintError` / `cliPrintHelp`.
+- `src/clispec/redact.nim`: `cliRedactWord`, the form in which an error
+  quotes a word that holds a URL or a login: the login, the query values
+  and the fragment written `***`, every other word as typed. Imports
+  nothing.
 - `src/clispec/styles.nim`: colour and width for a stream. The palettes
   (`cliPortable16`, `cliDark24`, ...), the resolved `CliStyle` rendering
   takes, the decision (`cliColorOn`, `cliColorDepthOf`, `cliDecideStyle`

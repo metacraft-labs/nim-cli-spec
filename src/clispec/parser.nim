@@ -733,9 +733,9 @@ proc cliTokenize*(g: CliGrammar; argv: openArray[string];
     ## The bare words of the current command, in argv order.
 
   proc fail(kind: CliErrorKind; at: int; spelling: string; value = "";
-            expected = "") {.raises: [CliUsageError].} =
+            expected = ""; separator = "") {.raises: [CliUsageError].} =
     let e = newCliUsageError(kind, program, g.commands[node].path, at,
-      spelling, value, expected, exitCode = exitCode)
+      spelling, value, expected, exitCode = exitCode, separator = separator)
     e.cliAddErrorContext(g, node, options)
     case kind
     of cekUnknownSubcommand:
@@ -1139,7 +1139,10 @@ proc cliTokenize*(g: CliGrammar; argv: openArray[string];
       # from the next one (``equalsTakesNext``) goes in ``value``.
       let sep = cliValueSeparator(g, word)
       if sep > 0:
-        fail(cekUnknownFlag, i, word[0 ..< sep], word[sep + 1 .. ^1])
+        # The separator goes with the error: the message redacts the word
+        # as it was typed (clispec/errors, cliShownFlag).
+        fail(cekUnknownFlag, i, word[0 ..< sep], word[sep + 1 .. ^1],
+          separator = $word[sep])
       else:
         fail(cekUnknownFlag, i, word)
     let p = g.params[m.id]

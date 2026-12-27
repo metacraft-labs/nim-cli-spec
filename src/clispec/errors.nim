@@ -86,6 +86,20 @@
 ## inside the command that holds it. Nothing is accepted by prefix and
 ## nothing prompts.
 ##
+## What a message shows of a word
+## ===============================
+##
+## A message quotes the word it refuses as ``cliShownWord`` gives it, which
+## is ``cliRedactWord`` (``clispec/redact``): the login, the query values and
+## the fragment of a URL in the word are written ``***``, the rest as typed,
+## so a URL typed in the wrong place does not put its login on the terminal
+## or in a log. This holds for ``msg`` and for the printed block. The error
+## object's ``spelling`` and ``value`` keep the word as typed, for the
+## program; a program that prints them itself passes them through
+## ``cliShownWord``. An unknown flag written with a value is redacted as
+## the whole word it was typed as (``cliShownFlag``), since the parser cuts
+## it at its first ``=`` and a URL's login can span the cut.
+##
 ## Retired spellings
 ## =================
 ##
@@ -104,9 +118,9 @@
 
 import std/strutils
 
-import ./styles
+import ./[redact, styles]
 
-export styles
+export redact, styles
 
 type
   CliErrorKind* = enum
@@ -162,6 +176,11 @@ type
       ## under ``equalsTakesNext``, ``--nope= v``), whose ``spelling`` is
       ## then the flag name alone (``--nope``); empty when none was
       ## written. The wording does not show it.
+    separator*: string
+      ## For ``cekUnknownFlag`` written with a value: the character the
+      ## parser cut the word at, ``=``, or ``:`` under ``colonValues``;
+      ## empty when the word held no value. ``cliShownFlag`` joins the
+      ## spelling and the value with it to redact the word as typed.
     expected*: string
       ## What would have been accepted: ``an integer``,
       ## ``one of: red, green``, ``no value``, or for a subcommand error the
@@ -284,6 +303,37 @@ func cliCommandDisplay*(program: string; path: openArray[string]): string =
   if words.len == 0: "the root command"
   else: "'" & words.join(" ") & "'"
 
+func shownAfterRedaction(redacted: string): string =
+  ## What is done to a refused word after its redaction and before it is
+  ## styled. Nothing yet: the one place a further transformation goes.
+  redacted
+
+func cliShownWord*(word: string): string =
+  ## A refused word as a message shows it (see "What a message shows of a
+  ## word"): redacted (``cliRedactWord``), then ``shownAfterRedaction``.
+  ## Every wording and the styling of the offending word go through it.
+  shownAfterRedaction(cliRedactWord(word))
+
+func cliShownFlag*(spelling, value: string; separator = "="): string =
+  ## An unknown flag's ``spelling`` as its message shows it, given the
+  ## ``value`` written with it and the ``separator`` the parser cut the
+  ## word at (``=``, or ``:`` under ``colonValues``). The parser cuts the
+  ## word before the error is made, so the ``@`` that ends a URL's login
+  ## can land in the value, which the message does not show. The word is
+  ## therefore redacted whole, as it was typed: when that hides part of the
+  ## spelling, the message shows the whole word's form up to its first
+  ## ``***``; otherwise the spelling as the rule shows it alone.
+  let alone = cliRedactWord(spelling)
+  if value.len == 0:
+    return shownAfterRedaction(alone)
+  let sep = if separator.len > 0: separator else: "="
+  let whole = cliRedactWord(spelling & sep & value)
+  if whole.startsWith(alone & sep):
+    return shownAfterRedaction(alone)
+  let mark = whole.find(CliRedactedMark)
+  shownAfterRedaction(
+    if mark >= 0: whole[0 ..< mark + CliRedactedMark.len] else: alone)
+
 func cliRetiredNote*(spelling, retired, replacement: string): string =
   ## What an unknown spelling's message adds after the command when the
   ## spelling is retired: `` (a retired spelling; use <replacement>)``, or,
@@ -300,21 +350,25 @@ func cliRetiredNote*(spelling, retired, replacement: string): string =
 func cliErrorMessage*(kind: CliErrorKind; program: string;
                       path: openArray[string]; spelling, value, expected,
                       detail: string; source = ""; retired = "";
-                      replacement = ""): string =
+                      replacement = ""; separator = ""): string =
   ## The one wording of each kind of usage error. Every wording names the
   ## command; an invalid value that did not come from the command line also
   ## names where it came from (`` (from <source>)``), and an unknown flag
   ## or subcommand word that is a retired spelling (``retired``) names its
-  ## ``replacement`` (``cliRetiredNote``).
+  ## ``replacement`` (``cliRetiredNote``). The refused word and value are
+  ## quoted as ``cliShownWord`` gives them.
   let command = cliCommandDisplay(program, path)
+  let word = cliShownWord(spelling)
+  let shownValue = cliShownWord(value)
   case kind
   of cekUnknownFlag:
-    "unknown flag '" & spelling & "' for " & command &
+    "unknown flag '" & cliShownFlag(spelling, value, separator) & "' for " &
+      command &
       cliRetiredNote(spelling, retired, replacement)
   of cekUnknownSubcommand:
     # The subcommands are not listed here: the tip names the close ones
     # and the help the last line of the block points at lists them all.
-    "unknown subcommand '" & spelling & "' for " & command &
+    "unknown subcommand '" & word & "' for " & command &
       cliRetiredNote(spelling, retired, replacement)
   of cekMissingSubcommand:
     # Where the command's help lists none of its subcommands (all hidden,
@@ -322,35 +376,38 @@ func cliErrorMessage*(kind: CliErrorKind; program: string;
     command & " needs a subcommand" &
       (if expected.len > 0: "; expected one of: " & expected else: "")
   of cekMissingValue:
-    "flag '" & spelling & "' of " & command & " needs a value"
+    "flag '" & word & "' of " & command & " needs a value"
   of cekInvalidValue:
-    "invalid value '" & value & "' for '" & spelling & "' of " & command &
+    "invalid value '" & shownValue & "' for '" & word & "' of " & command &
       (if source.len > 0: " (from " & source & ")" else: "") &
       "; expected " & expected
   of cekUnexpectedPositional:
-    "unexpected argument '" & spelling & "' for " & command
+    "unexpected argument '" & word & "' for " & command
   of cekMissingRequired:
-    "missing required parameter '" & spelling & "' of " & command
+    "missing required parameter '" & word & "' of " & command
   of cekSwitchFalseValue:
-    "switch '" & spelling & "' of " & command & " takes no false value " &
-      "(got '" & spelling & "=" & value & "'); it is on when given and " &
+    "switch '" & word & "' of " & command & " takes no false value " &
+      "(got '" & word & "=" & shownValue & "'); it is on when given and " &
       "off when omitted"
   of cekConflictingSources:
-    "conflicting values for '" & spelling & "' of " & command & ": " & detail
+    # ``detail`` is the raiser's own text, shown as written: it is a
+    # sentence, not one word, so the word rule cannot be applied to it.
+    "conflicting values for '" & word & "' of " & command & ": " & detail
 
 proc newCliUsageError*(kind: CliErrorKind; program: string;
                        path: seq[string]; argvIndex: int; spelling: string;
                        value = ""; expected = ""; detail = "";
                        exitCode = DefaultUsageExitCode;
                        source = ""; retired = "";
-                       replacement = ""): ref CliUsageError =
+                       replacement = ""; separator = ""): ref CliUsageError =
   ## A usage error with its message filled in from the other fields.
   result = (ref CliUsageError)(kind: kind, program: program,
     commandPath: path, argvIndex: argvIndex, spelling: spelling,
-    value: value, expected: expected, detail: detail, source: source,
-    exitCode: exitCode, retired: retired, replacement: replacement)
+    value: value, separator: separator, expected: expected, detail: detail,
+    source: source, exitCode: exitCode, retired: retired,
+    replacement: replacement)
   result.msg = cliErrorMessage(kind, program, path, spelling, value,
-    expected, detail, source, retired, replacement)
+    expected, detail, source, retired, replacement, separator)
 
 func cliEditDistance*(a, b: string): int =
   ## The Damerau–Levenshtein distance between ``a`` and ``b``: the fewest
@@ -439,9 +496,11 @@ func suggestionNoun(kind: CliErrorKind): string =
   else: "value"
 
 func offendingWord(e: CliUsageError): string =
+  ## The refused word as the message quotes it, for styling it there.
   case e.kind
-  of cekInvalidValue: e.value
-  else: e.spelling
+  of cekInvalidValue: cliShownWord(e.value)
+  of cekUnknownFlag: cliShownFlag(e.spelling, e.value, e.separator)
+  else: cliShownWord(e.spelling)
 
 template styleRenderers(S: typedesc) {.dirty.} =
   ## The error block's renderers for one style type, expanded for

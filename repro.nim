@@ -65,6 +65,8 @@ const clispecTests = [
     runsCompiler: true),
   ClispecTest(source: "tests/test_cs_m3_parser_accepts_declared_forms.nim"),
   ClispecTest(source: "tests/test_cs_m3_parser_error_taxonomy.nim"),
+  ClispecTest(source: "tests/test_cs_m3_errors_hide_url_logins.nim",
+    runsCompiler: true),
   ClispecTest(source: "tests/test_cs_m3_help_matches_model.nim"),
   ClispecTest(source: "tests/test_readme_examples.nim", runsCompiler: true),
   ClispecTest(source: "tests/test_cs_m4b_convention_conversion.nim"),
