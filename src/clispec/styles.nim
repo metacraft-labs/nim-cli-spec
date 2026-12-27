@@ -972,6 +972,27 @@ when defined(posix):
       at = answer.find("\e[?", at + 1)
     false
 
+  proc awaitInput(fd: cint; timeoutMs: int): cint =
+    ## Waits up to ``timeoutMs`` milliseconds for input on the terminal
+    ## ``fd``: positive when there is some, 0 at the timeout, negative on an
+    ## error (``errno``).
+    when defined(macosx):
+      # macOS's ``poll`` does not support ``/dev/tty``: it answers at once
+      # with ``POLLNVAL``. ``select`` waits on it. A set holds descriptors
+      # below ``FD_SETSIZE`` only.
+      if fd >= FD_SETSIZE:
+        errno = EINVAL
+        return -1
+      var readable: TFdSet
+      FD_ZERO(readable)
+      FD_SET(fd, readable)
+      var timeout = Timeval(tv_sec: posix.Time(timeoutMs div 1000),
+        tv_usec: Suseconds((timeoutMs mod 1000) * 1000))
+      select(fd + 1, addr readable, nil, nil, addr timeout)
+    else:
+      var fds = [TPollfd(fd: fd, events: POLLIN)]
+      poll(addr fds[0], 1, cint(timeoutMs))
+
   proc cliQueryTerminal*(timeoutMs = CliBackgroundQueryTimeout): string {.
       gcsafe, raises: [].} =
     ## Asks the controlling terminal for its colours: writes
@@ -1007,13 +1028,12 @@ when defined(posix):
         let rest = deadline - getMonoTime()
         if rest <= DurationZero:
           break
-        # ``poll`` counts whole milliseconds. Round the rest up, and on a
-        # timeout go round again rather than stop: rounding down (or
-        # trusting one ``poll`` to cover the rest) ended an unanswered
+        # ``awaitInput`` counts whole milliseconds. Round the rest up, and on
+        # a timeout go round again rather than stop: rounding down (or
+        # trusting one wait to cover the rest) ended an unanswered
         # query up to a millisecond before ``timeoutMs`` had passed.
         let left = (rest.inMicroseconds + 999) div 1000
-        var fds = [TPollfd(fd: fd, events: POLLIN)]
-        let ready = poll(addr fds[0], 1, cint(left))
+        let ready = awaitInput(fd, int(left))
         if ready < 0:
           if errno == EINTR:
             continue

@@ -72,6 +72,17 @@ when not defined(windows):
     Winsize {.importc: "struct winsize", header: "<sys/ioctl.h>".} = object
       ws_row, ws_col, ws_xpixel, ws_ypixel: cushort
 
+  func writtenText(terminalOutput: string): string =
+    ## What the program wrote, from what the terminal sent: it turns each
+    ## ``\n`` into ``\r\n``. macOS's sends ``\r\r\n`` when its output queue
+    ## (1024 bytes) is full after the ``\r``: it starts the pair again once
+    ## there is room. A program that writes a ``\r`` of its own is told from
+    ## that on the other systems.
+    result = terminalOutput
+    when defined(macosx):
+      result = result.replace("\r\r\n", "\r\n")
+    result = result.replace("\r\n", "\n")
+
   proc onTerminal*(exe: string; args: openArray[string];
                    env: openArray[(string, string)]; columns = 90;
                    answer = ""): Outcome =
@@ -161,7 +172,7 @@ when not defined(windows):
     result.queried = CliBackgroundQuery in text
     if result.queried:
       text = text.replace(CliBackgroundQuery, "")
-    result.output = text.replace("\r\n", "\n")
+    result.output = writtenText(text)
 
 proc throughPipes*(exe: string; args: openArray[string];
                    env: openArray[(string, string)]): Outcome =
