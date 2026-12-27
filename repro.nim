@@ -100,6 +100,8 @@ const clispecTests = [
   ClispecTest(source: "tests/test_cs_m6_splice_unbound.nim"),
   ClispecTest(source: "tests/test_cs_m7_completion_install_locations.nim"),
   ClispecTest(source: "tests/test_cs_m8d_completion_register.nim"),
+  ClispecTest(source: "tests/test_completion_register_writes_the_checked_file.nim"),
+  ClispecTest(source: "tests/test_completion_register_through_the_public_api.nim"),
   ClispecTest(source: "tests/test_cs_m8d_command_hand_back.nim"),
   ClispecTest(source: "tests/test_cs_m14_r12_program_note.nim",
     runsCompiler: true),

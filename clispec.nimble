@@ -56,6 +56,8 @@ task test, "Run the test suite":
             "test_cs_m6_splice_unbound",
             "test_cs_m7_completion_install_locations",
             "test_cs_m8d_completion_register",
+            "test_completion_register_writes_the_checked_file",
+            "test_completion_register_through_the_public_api",
             "test_cs_m8d_command_hand_back",
             "test_cs_m14_r12_program_note",
             "test_exported_load_from_another_module",

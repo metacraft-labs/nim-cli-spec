@@ -43,10 +43,12 @@
 ##   directory, flushing it to disk, and renaming it over the target, so a
 ##   reader sees the old bytes or the new ones and never a mix. The file
 ##   keeps its permission bits. Just before the rename the target is read
-##   again; if it changed since it was read (an editor saved it), the new
-##   content is computed again from what it holds now, so that edit is not
-##   lost (an edit saved in the instant between that read and the rename
-##   still is). The temporary file gets the target's permission bits before
+##   again; if it changed since it was read (an editor saved it), an rc or
+##   profile block is computed again from what it holds now, so that edit is
+##   not lost, and a completion script is refused, since the file judged to
+##   be clispec's is no longer the one there. Just before a file is
+##   replaced or removed, its name is checked again to hold the file that
+##   was read. The temporary file gets the target's permission bits before
 ##   any byte is written to it, so a private rc file's text is never
 ##   readable by others, even briefly.
 ## * **Never through a file another tool owns.** An rc file that is a
@@ -59,6 +61,11 @@
 ##   whose chain ends at nothing is refused too, rather than creating
 ##   directories wherever it points. A read-only rc file is refused the same
 ##   way.
+## * **Written where it was checked.** Once a file is chosen, every read,
+##   write and removal of it goes through directory descriptors opened
+##   without following a link (POSIX): a path is checked again just before
+##   it is used, and refused when it no longer leads to the checked file;
+##   the temporary file is always a new file (``HeldFile``).
 ## * **PowerShell profiles keep their encoding** (as reprobuild's generated
 ##   MSI does): ASCII stays without a byte-order mark while it stays ASCII;
 ##   UTF-8 and UTF-16 (either byte order) with a byte-order mark keep it; a
@@ -82,6 +89,8 @@
 ## ``completion``, ``completion_scripts`` and ``completion_install``.
 
 import std/[os, strutils]
+
+import std/sysrand
 
 when defined(windows):
   import std/[winlean, widestrs]
@@ -412,86 +421,928 @@ proc cliCompletionRegistration*(program: string; scope: CliInstallScope;
   result.user = getEnv("USER", getEnv("USERNAME"))
 
 # ---------------------------------------------------------------------------
-# Writing a file atomically.
+# A file held from its check to its write.
+#
+# ``rcWritePath`` decides which file a write goes to and that it may be
+# written, by resolving paths. A write that then opened that path again by
+# name would resolve it a second time, and could reach a different file than
+# the one that was checked. So the decision is turned
+# into a ``HeldFile`` once (``holdFile``): the file's path with every
+# directory resolved, the deepest directory of it that exists (the anchor)
+# and that directory's identity (device and inode). Every read, write and
+# removal then goes through descriptors (POSIX):
+#
+# * the anchor is opened one component at a time from ``/`` with
+#   ``O_NOFOLLOW|O_DIRECTORY`` and must still be the directory ``holdFile``
+#   saw; the directories below it are created and opened relative to it the
+#   same way;
+# * the file is read with ``openat(O_NOFOLLOW)``; a link where the file was
+#   is refused;
+# * a new version goes to a temporary file created
+#   ``O_CREAT|O_EXCL|O_NOFOLLOW`` in the same directory descriptor, with its
+#   final mode from the start (``fchmod`` again after the umask), synced and
+#   ``renameat``ed over the file; it is removed on every failure;
+# * a removal is an ``unlinkat`` there.
+#
+# ``openat(2)``, ``renameat(2)``, ``unlinkat(2)``:
+# https://pubs.opengroup.org/onlinepubs/9799919799/functions/openat.html.
+# Windows has no ``openat``; there the held path is written by name: the
+# temporary file is still created exclusively with a random name, and the
+# file's identity (volume serial number and file index) is checked before
+# the move and the removal. The owner rule is POSIX only.
 # ---------------------------------------------------------------------------
 
-proc flushToDisk(f: File) =
-  ## Flushes ``f`` from the process and from the operating system's cache.
-  flushFile(f)
-  when defined(windows):
-    if flushFileBuffers(getOsFileHandle(f)) == 0:
-      raiseOSError(osLastError())
+type
+  HeldFile = object
+    asked: string         ## the path the caller named, for messages
+    path: string          ## the file, every directory on it resolved
+    anchor: string        ## its deepest existing directory, resolved
+    missing: seq[string]  ## the directories below ``anchor`` to create
+    dev, ino: uint64      ## ``anchor``'s identity (POSIX)
+    uid: int              ## ``anchor``'s owner (POSIX; -1 on Windows)
+
+  HeldState = object
+    ## The held file as one look found it: absent, or a regular file with
+    ## this identity (device and inode; on Windows the volume serial number
+    ## and the file index) and owner (POSIX; -1 on Windows).
+    exists: bool
+    dev, ino: uint64
+    uid: int
+
+func sameFile(a, b: HeldState): bool =
+  ## Whether two looks found the same thing: both nothing, or the same file.
+  a.exists == b.exists and (not a.exists or (a.dev == b.dev and a.ino == b.ino))
+
+proc moved(h: HeldFile; what: string) {.noreturn.} =
+  raise newException(CliRegisterError, h.asked & ": " & what &
+    " changed after it was checked (a link, a file or another directory " &
+    "was put there); nothing written")
+
+type
+  LinkDecision = enum
+    ## What the trusted-link rule decides for one component on the way.
+    ldAccept = "accept"
+    ldRefuseDirOpen = "refuse: an account other than its owner or root " &
+      "can change the directory holding the link"
+    ldRefuseDirOwner = "refuse: another account owns the directory " &
+      "holding the link"
+    ldRefuseLinkOwner = "refuse: another account owns the link"
+
+func linkDecision(writer: int; isLink: bool; linkOwner, dirOwner: int;
+                  dirIsRoot, dirModeTrusted, dirSticky: bool): LinkDecision =
+  ## The trusted-link rule as a decision over the facts of one component on
+  ## the way to a write. A component that is not a link is accepted here
+  ## (the owner rule judges the directories written in). A link is followed
+  ## only when its owner, its directory's owner and that directory's mode
+  ## pass these checks:
+  ## * the directory that holds it is not open to other writers
+  ## (``dirModeTrusted``: not world-writable, not writable by a group other
+  ## than root's), unless it is sticky, where an entry can be renamed or
+  ## replaced only by its owner (``/tmp``); otherwise any of those writers
+  ## could rename another root-owned link into that name;
+  ## * root or the writer owns that directory, except ``/`` itself, which
+  ## belongs to the operating system (in a user namespace its owner shows
+  ## as the overflow uid); and
+  ## * root or the writer owns the link (again except in ``/``), so that a
+  ## link planted by a group member or in a sticky directory is refused.
+  ## Pure, so that the rule is tested by a table on every host.
+  # `/` is exempt from the owner checks only when its mode, as read for this
+  # decision, lets no one else write it.
+  let rootExempt = dirIsRoot and dirModeTrusted
+  if not isLink:
+    ldAccept
+  elif not dirModeTrusted and not dirSticky:
+    ldRefuseDirOpen
+  elif not rootExempt and dirOwner != 0 and dirOwner != writer:
+    ldRefuseDirOwner
+  elif not rootExempt and linkOwner != 0 and linkOwner != writer:
+    ldRefuseLinkOwner
   else:
-    if fsync(getOsFileHandle(f)) != 0:
-      raiseOSError(osLastError())
+    ldAccept
 
-proc syncDir(dir: string) =
-  ## POSIX: flushes ``dir``'s entries, so a rename survives a crash. Best
-  ## effort: some file systems refuse to open a directory for it.
-  when not defined(windows):
-    let fd = posix.open(dir.cstring, O_RDONLY)
-    if fd >= 0:
-      discard fsync(fd)
+func dirModeTrusted(gid, mode: int): bool =
+  ## Whether a directory's mode lets no account but its owner and root
+  ## change its entries: not world-writable, and group-writable only for
+  ## root's group (gid 0).
+  (mode and 0o002) == 0 and ((mode and 0o020) == 0 or gid == 0)
+
+when not defined(windows):
+  var
+    rDirectory {.importc: "O_DIRECTORY", header: "<fcntl.h>".}: cint
+    rNoFollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+    rCloExec {.importc: "O_CLOEXEC", header: "<fcntl.h>".}: cint
+    rAtNoFollow {.importc: "AT_SYMLINK_NOFOLLOW", header: "<fcntl.h>".}: cint
+  when defined(linux):
+    var rPath {.importc: "O_PATH", header: "<fcntl.h>".}: cint
+  proc r_openat(dirfd: cint; path: cstring; flags: cint; mode: Mode): cint
+    {.importc: "openat", header: "<fcntl.h>", varargs.}
+  proc r_fstatat(dirfd: cint; path: cstring; st: var Stat; flags: cint): cint
+    {.importc: "fstatat", header: "<sys/stat.h>".}
+  proc r_readlinkat(dirfd: cint; path: cstring; buf: cstring;
+                    size: csize_t): int
+    {.importc: "readlinkat", header: "<unistd.h>".}
+
+  proc openDirAt(dirfd: cint; name: string): cint =
+    ## The directory ``name`` below ``dirfd``, opened without following a
+    ## link: for search only on Linux (``O_PATH``), for reading elsewhere.
+    when defined(linux):
+      r_openat(dirfd, name.cstring, rPath or rDirectory or rNoFollow or
+        rCloExec, Mode(0))
+    else:
+      r_openat(dirfd, name.cstring, O_RDONLY or rDirectory or rNoFollow or
+        rCloExec, Mode(0))
+
+  proc linkAt(dirfd: cint; name: string): string =
+    ## The target of the link ``name`` in ``dirfd`` (``readlinkat``).
+    var size = 256
+    while true:
+      result = newString(size)
+      let n = r_readlinkat(dirfd, name.cstring, result.cstring, csize_t(size))
+      if n < 0:
+        raiseOSError(osLastError(), name)
+      if n < size:
+        result.setLen(n)
+        return
+      size = size * 2
+
+  proc linkJudged(dirfd: cint; dirIsRoot: bool; link: Stat): LinkDecision =
+    ## Whether the link whose ``lstat`` is ``link``, in the directory open at
+    ## ``dirfd``, may be followed: ``linkDecision`` over that directory's
+    ## ``fstat`` and the link's owner. Judged through the descriptor, so the
+    ## directory judged is the one the link was read from.
+    var d: Stat
+    if fstat(dirfd, d) != 0:
+      return ldRefuseDirOpen
+    let modeOk = dirModeTrusted(int(d.st_gid), int(d.st_mode))
+    linkDecision(int(geteuid()), S_ISLNK(link.st_mode), int(link.st_uid),
+      int(d.st_uid), dirIsRoot, modeOk, (int(d.st_mode) and 0o1000) != 0)
+
+  proc refuseLink(asked, dir, link: string; dirfd: cint; linkOwner: int;
+                  why: LinkDecision) {.noreturn.} =
+    ## The trusted-link rule's refusal: the link, what about it or its
+    ## directory is refused, and the way out.
+    var d: Stat
+    let known = fstat(dirfd, d) == 0
+    let du = if known: $int(d.st_uid) else: "?"
+    let euid = int(geteuid())
+    let reason =
+      case why
+      of ldRefuseDirOpen:
+        " is a link in " & dir & ", which accounts other than its owner " &
+          "and root can change (mode " &
+          (if known: toOct(int(d.st_mode) and 0o7777, 4) else: "?") &
+          ", group " & (if known: $int(d.st_gid) else: "?") & ", not " &
+          "sticky); make it writable by its owner alone (chmod g-w,o-w " &
+          dir & ") or replace the link with what it points to"
+      of ldRefuseDirOwner:
+        " is a link in " & dir & ", which uid " & du & " owns; " &
+          (if euid == 0: "run it as that user without sudo, or per user " &
+            "without --system"
+           else: "replace the link with what it points to, or run it as " &
+            "uid " & du)
+      else:
+        " is a link owned by uid " & $linkOwner & " in " & dir & "; " &
+          (if euid == 0: "run it as that user without sudo, or per user " &
+            "without --system"
+           else: "replace the link with what it points to, or run it as " &
+            "uid " & $linkOwner)
+    raise newException(CliRegisterError, asked & ": " & link &
+      reason & "; only links no account but root and this one (uid " &
+      $euid & ") could have put there are followed; nothing written")
+
+  proc resolveTrusted(path, asked: string): string =
+    ## ``path`` (absolute) with every link on it followed as the kernel
+    ## follows it, one component at a time from ``/``, each step taken from
+    ## the descriptor of the directory before it (``openat`` without
+    ## following a link, ``fstatat``, ``readlinkat``), so what is judged is
+    ## what is read even when a directory on the way changes meanwhile.
+    ## Each link is judged first (``linkJudged``); one that is not trusted
+    ## is refused. A component that does not exist ends the resolution, and
+    ## the rest is kept as written. At most 40 links (Linux's own limit,
+    ## path_resolution(7)).
+    var todo = path.split('/')
+    var stack: seq[tuple[fd: cint; path: string]]
+    let rootFd = posix.open("/", O_RDONLY or rDirectory or rCloExec)
+    if rootFd < 0:
+      raiseOSError(osLastError(), "/")
+    stack.add((rootFd, "/"))
+    defer:
+      for e in stack: discard posix.close(e.fd)
+    var hops = 0
+    var i = 0
+    while i < todo.len:
+      let c = todo[i]
+      inc i
+      if c.len == 0 or c == ".":
+        continue
+      let top = stack[^1]
+      if c == "..":
+        if stack.len > 1:
+          discard posix.close(top.fd)
+          stack.setLen(stack.len - 1)
+        continue
+      let next = if top.path == "/": "/" & c else: top.path & "/" & c
+      var st: Stat
+      if r_fstatat(top.fd, c.cstring, st, rAtNoFollow) != 0:
+        let err = osLastError()
+        if err != OSErrorCode(ENOENT) and err != OSErrorCode(ENOTDIR):
+          raiseOSError(err, next)
+        # Not there yet: the write creates it. The rest stays as written.
+        var rest = next
+        for k in i ..< todo.len:
+          if todo[k].len > 0 and todo[k] != ".": rest = rest / todo[k]
+        return normalizedPath(rest)
+      if S_ISLNK(st.st_mode):
+        inc hops
+        if hops > 40:
+          raise newException(CliRegisterError, asked & ": " & "more than 40 symlinks on its path; nothing written")
+        let why = linkJudged(top.fd, stack.len == 1, st)
+        if why != ldAccept:
+          refuseLink(asked, top.path, next, top.fd, int(st.st_uid), why)
+        let target = linkAt(top.fd, c)
+        todo = target.split('/') & todo[i ..< todo.len]
+        i = 0
+        if target.isAbsolute:
+          while stack.len > 1:
+            discard posix.close(stack[^1].fd)
+            stack.setLen(stack.len - 1)
+        continue
+      if not S_ISDIR(st.st_mode):
+        # A file: the end of the path (its own directory was resolved).
+        var rest = next
+        for k in i ..< todo.len:
+          if todo[k].len > 0 and todo[k] != ".": rest = rest / todo[k]
+        return normalizedPath(rest)
+      let fd = openDirAt(top.fd, c)
+      if fd < 0:
+        let err = osLastError()
+        if err == OSErrorCode(ELOOP) or err == OSErrorCode(ENOTDIR) or
+            err == OSErrorCode(EMLINK):
+          raise newException(CliRegisterError, asked & ": " & next & " changed while it was checked (a link was " &
+            "put there); nothing written")
+        raiseOSError(err, next)
+      var o: Stat
+      if fstat(fd, o) != 0 or o.st_dev != st.st_dev or o.st_ino != st.st_ino:
+        discard posix.close(fd)
+        raise newException(CliRegisterError, asked & ": " & next & " changed while it was checked; nothing written")
+      stack.add((fd, next))
+    stack[^1].path
+
+  proc resolveLinkTarget(dir, raw, asked: string): string =
+    ## Where the link in the resolved directory ``dir`` with the target
+    ## ``raw`` leads, resolved as the kernel resolves it: a relative target
+    ## from ``dir``, its ``..`` taken after the links before it (never by
+    ## spelling), every link on the way judged (``resolveTrusted``). The last
+    ## component is kept as named, so that the caller follows it as the next
+    ## link of the chain or reads it as the file.
+    let joined = if raw.isAbsolute: raw else: dir & "/" & raw
+    let k = joined.rfind('/')
+    let leaf = joined[k + 1 .. ^1]
+    if leaf.len == 0 or leaf == "." or leaf == "..":
+      return resolveTrusted(joined, asked)
+    let parent = if k <= 0: "/" else: joined[0 ..< k]
+    resolveTrusted(parent, asked) / leaf
+
+  proc chainHop(link, asked: string;
+                storeOwned: proc (p: string): bool): string =
+    ## One link of an rc file's chain, read as the kernel reads it: the
+    ## directory it is in resolved (``resolveTrusted``) and opened again
+    ## from ``/`` without following a link, the link judged through that
+    ## descriptor (``linkJudged``) and its target read from it
+    ## (``readlinkat``), so the link judged is the link read. Returns where
+    ## it leads (``resolveLinkTarget``).
+    let dir = resolveTrusted(parentDir(absolutePath(link)), asked)
+    var fd = posix.open("/", O_RDONLY or rDirectory or rCloExec)
+    if fd < 0:
+      raiseOSError(osLastError(), "/")
+    for c in dir.split('/'):
+      if c.len == 0: continue
+      let next = openDirAt(fd, c)
       discard posix.close(fd)
+      if next < 0:
+        raise newException(CliRegisterError, asked & ": " & dir & " changed while it was checked; nothing written")
+      fd = next
+    defer: discard posix.close(fd)
+    let name = extractFilename(link)
+    var st: Stat
+    if r_fstatat(fd, name.cstring, st, rAtNoFollow) != 0 or
+        not S_ISLNK(st.st_mode):
+      raise newException(CliRegisterError, asked & ": " & link & " changed while it was checked; nothing written")
+    let raw = linkAt(fd, name)
+    # A link into the Nix store gets the store's refusal and remedy, not
+    # the link rule's: that file belongs to the configuration that made it.
+    let lexical = normalizedPath(if raw.isAbsolute: raw else: dir / raw)
+    if storeOwned(lexical):
+      return lexical
+    let why = linkJudged(fd, dir == "/", st)
+    if why != ldAccept:
+      refuseLink(asked, dir, dir / name, fd, int(st.st_uid), why)
+    resolveLinkTarget(dir, raw, asked)
 
-var tempCounter = 0
+proc holdFile(writePath, asked: string): HeldFile =
+  ## ``writePath`` (``rcWritePath``'s answer, or a path that is no link)
+  ## held as described above. Raises ``CliRegisterError`` when no directory
+  ## of it exists or one on its way is not a directory.
+  result.asked = asked
+  var probe = parentDir(absolutePath(writePath))
+  while not dirExists(probe):
+    if symlinkExists(probe) or fileExists(probe):
+      raise newException(CliRegisterError, asked & ": " & probe &
+        " is on its path and is not a directory; nothing written")
+    let parent = parentDir(probe)
+    if parent.len == 0 or parent == probe:
+      raise newException(CliRegisterError, asked &
+        ": no directory of its path exists; nothing written")
+    result.missing.insert(extractFilename(probe), 0)
+    probe = parent
+  when defined(windows):
+    result.anchor = try: expandFilename(probe) except OSError: probe
+  else:
+    # Every link on the way judged (``linkJudged``), not only followed.
+    result.anchor = resolveTrusted(absolutePath(probe), asked)
+  var dir = result.anchor
+  for part in result.missing: dir = dir / part
+  result.path = dir / extractFilename(writePath)
+  when not defined(windows):
+    var st: Stat
+    if stat(result.anchor.cstring, st) != 0:
+      raiseOSError(osLastError(), result.anchor)
+    result.dev = uint64(st.st_dev)
+    result.ino = uint64(st.st_ino)
+    result.uid = int(st.st_uid)
+  else:
+    result.uid = -1
 
-proc readOrEmpty(path: string): string =
-  if fileExists(path): readFile(path) else: ""
+const tempNames = 8
+  ## How many random temporary names a write tries before it refuses.
 
-proc replaceAtomically(path, content: string; prior: string;
+proc randomTempSuffix(): string =
+  ## 16 lowercase hexadecimal digits from the system's random source.
+  const digits = "0123456789abcdef"
+  for b in urandom(8):
+    result.add(digits[int(b) shr 4])
+    result.add(digits[int(b) and 15])
+
+proc tempName(h: HeldFile; suffix: string): string =
+  ## ``.<file>.clispec-<suffix>.tmp``, beside the held file.
+  "." & extractFilename(h.path) & ".clispec-" & suffix & ".tmp"
+
+when not defined(windows):
+  var
+    oDirectory {.importc: "O_DIRECTORY", header: "<fcntl.h>".}: cint
+    oNoFollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+    oCloExec {.importc: "O_CLOEXEC", header: "<fcntl.h>".}: cint
+    atSymlinkNoFollow {.importc: "AT_SYMLINK_NOFOLLOW",
+      header: "<fcntl.h>".}: cint
+  when defined(linux):
+    var oPath {.importc: "O_PATH", header: "<fcntl.h>".}: cint
+
+  proc c_openat(dirfd: cint; path: cstring; flags: cint; mode: Mode): cint
+    {.importc: "openat", header: "<fcntl.h>", varargs.}
+  proc c_renameat(olddirfd: cint; oldpath: cstring; newdirfd: cint;
+                  newpath: cstring): cint
+    {.importc: "renameat", header: "<stdio.h>".}
+  proc c_fstatat(dirfd: cint; path: cstring; st: var Stat; flags: cint): cint
+    {.importc: "fstatat", header: "<sys/stat.h>".}
+  proc c_unlinkat(dirfd: cint; path: cstring; flags: cint): cint
+    {.importc: "unlinkat", header: "<unistd.h>".}
+  proc c_mkdirat(dirfd: cint; path: cstring; mode: Mode): cint
+    {.importc: "mkdirat", header: "<sys/stat.h>".}
+
+  proc linkMet(err: OSErrorCode): bool =
+    ## Whether opening a path without following links met a link (or a
+    ## non-directory) on it: ``ELOOP``, ``EMLINK`` (FreeBSD's answer for a
+    ## link under ``O_NOFOLLOW``) or ``ENOTDIR``. A proc, not a func:
+    ## ``std/posix``'s errno names are C variables.
+    err == OSErrorCode(ELOOP) or err == OSErrorCode(EMLINK) or
+      err == OSErrorCode(ENOTDIR)
+
+  proc openStep(fd: cint; part: string; final: bool): cint =
+    ## The directory ``part`` below ``fd``, opened without following a link.
+    ## On Linux a directory on the way is opened for search only
+    ## (``O_PATH``), so a directory that grants search but not read (a
+    ## ``0711`` home) is passed through; the file's own directory
+    ## (``final``) is opened for reading, so that it can be ``fsync``ed, and
+    ## for search only when it grants no read (its ``fsync`` then fails and
+    ## is skipped). Elsewhere every directory is opened ``O_RDONLY``.
+    when defined(linux):
+      if final:
+        result = c_openat(fd, part.cstring,
+          O_RDONLY or oDirectory or oNoFollow or oCloExec, Mode(0))
+        if result >= 0 or osLastError() != OSErrorCode(EACCES):
+          return
+      result = c_openat(fd, part.cstring,
+        oPath or oDirectory or oNoFollow or oCloExec, Mode(0))
+    else:
+      discard final
+      result = c_openat(fd, part.cstring,
+        O_RDONLY or oDirectory or oNoFollow or oCloExec, Mode(0))
+
+  proc openDirNoFollow(h: HeldFile; anchorIsFinal: bool): cint =
+    ## ``h.anchor``, opened from ``/`` one component at a time without
+    ## following a link (``openStep``), and still the directory ``holdFile``
+    ## saw. ``anchorIsFinal``: the anchor is the file's own directory.
+    var fd = posix.open("/", O_RDONLY or oDirectory or oCloExec)
+    if fd < 0:
+      raiseOSError(osLastError(), "/")
+    var parts: seq[string] = @[]
+    for part in h.anchor.split('/'):
+      if part.len > 0: parts.add(part)
+    var cur = ""
+    for k, part in parts:
+      cur.add("/" & part)
+      let next = openStep(fd, part, anchorIsFinal and k == parts.high)
+      let err = osLastError()
+      discard posix.close(fd)
+      if next < 0:
+        if linkMet(err):
+          h.moved(cur)
+        raiseOSError(err, cur)
+      fd = next
+    var st: Stat
+    if fstat(fd, st) != 0:
+      let err = osLastError()
+      discard posix.close(fd)
+      raiseOSError(err, h.anchor)
+    if uint64(st.st_dev) != h.dev or uint64(st.st_ino) != h.ino:
+      discard posix.close(fd)
+      h.moved(h.anchor)
+    fd
+
+  proc openFileDir(h: HeldFile; create: bool): cint =
+    ## The directory ``h.path`` is in, reached from the anchor without
+    ## following a link; the missing directories are created (``0755``)
+    ## when ``create``, else -1 when one is missing.
+    var fd = openDirNoFollow(h, anchorIsFinal = h.missing.len == 0)
+    var cur = h.anchor
+    for k, part in h.missing:
+      cur = cur / part
+      let final = k == h.missing.high
+      var next = openStep(fd, part, final)
+      if next < 0 and osLastError() == OSErrorCode(ENOENT) and create:
+        if c_mkdirat(fd, part.cstring, Mode(0o755)) != 0 and
+            osLastError() != OSErrorCode(EEXIST):
+          let err = osLastError()
+          discard posix.close(fd)
+          raiseOSError(err, cur)
+        next = openStep(fd, part, final)
+      if next < 0:
+        let err = osLastError()
+        discard posix.close(fd)
+        if err == OSErrorCode(ENOENT) and not create:
+          return -1
+        if linkMet(err):
+          h.moved(cur)
+        raiseOSError(err, cur)
+      discard posix.close(fd)
+      fd = next
+      # It did not exist at the check: whoever made it since must be this
+      # writer, or another account could hold a directory on the way.
+      var st: Stat
+      if fstat(fd, st) != 0:
+        let err = osLastError()
+        discard posix.close(fd)
+        raiseOSError(err, cur)
+      if int(st.st_uid) != int(geteuid()):
+        discard posix.close(fd)
+        raise newException(CliRegisterError, h.asked & ": " & cur &
+          " was made by uid " & $int(st.st_uid) & " after it was checked " &
+          "(it did not exist then); nothing written")
+    fd
+
+  proc leafState(h: HeldFile; dirfd: cint): tuple[mode: int; state: HeldState] =
+    ## The file's mode and state through ``dirfd`` (``fstatat`` without
+    ## following a link); mode -1 and no state when it is absent. Anything
+    ## but a regular file (a link put there since ``holdFile``) is refused.
+    var st: Stat
+    if c_fstatat(dirfd, extractFilename(h.path).cstring, st,
+        atSymlinkNoFollow) != 0:
+      if osLastError() == OSErrorCode(ENOENT):
+        return (-1, HeldState())
+      raiseOSError(osLastError(), h.path)
+    if not S_ISREG(st.st_mode):
+      h.moved(h.path)
+    (int(st.st_mode) and 0o7777, HeldState(exists: true,
+      dev: uint64(st.st_dev), ino: uint64(st.st_ino), uid: int(st.st_uid)))
+
+  proc readIn(h: HeldFile; dirfd: cint):
+      tuple[content: string; state: HeldState] =
+    ## The file's bytes and state through ``dirfd``; ("", absent) when it
+    ## is absent.
+    let fd = c_openat(dirfd, extractFilename(h.path).cstring,
+      O_RDONLY or oNoFollow or oCloExec or O_NONBLOCK, Mode(0))
+    if fd < 0:
+      let err = osLastError()
+      if err == OSErrorCode(ENOENT):
+        return ("", HeldState())
+      if err == OSErrorCode(ELOOP) or err == OSErrorCode(EMLINK):
+        h.moved(h.path)
+      raiseOSError(err, h.path)
+    defer: discard posix.close(fd)
+    var st: Stat
+    if fstat(fd, st) != 0:
+      raiseOSError(osLastError(), h.path)
+    if not S_ISREG(st.st_mode):
+      h.moved(h.path)
+    result.state = HeldState(exists: true, dev: uint64(st.st_dev),
+      ino: uint64(st.st_ino), uid: int(st.st_uid))
+    var buf = newString(65536)
+    while true:
+      let n = posix.read(fd, addr buf[0], buf.len)
+      if n < 0:
+        if osLastError() == OSErrorCode(EINTR): continue
+        raiseOSError(osLastError(), h.path)
+      if n == 0: break
+      result.content.add(buf[0 ..< n])
+
+  when defined(linux):
+    var sysRenameat2 {.importc: "SYS_renameat2",
+      header: "<sys/syscall.h>".}: clong
+    proc c_syscall(number: clong): clong
+      {.importc: "syscall", header: "<unistd.h>", varargs.}
+    proc renameNoReplaceAt(dirfd: cint; src, dst: string): OSErrorCode =
+      ## ``renameat2(RENAME_NOREPLACE)``, through ``syscall(2)``: older
+      ## C libraries have no wrapper for it.
+      if c_syscall(sysRenameat2, clong(dirfd), src.cstring, clong(dirfd),
+          dst.cstring, 1.clong) != 0:
+        return osLastError()
+      OSErrorCode(0)
+  elif defined(macosx):
+    proc c_renameatx_np(fromfd: cint; src: cstring; tofd: cint;
+                        dst: cstring; flags: cuint): cint
+      {.importc: "renameatx_np", header: "<stdio.h>".}
+    proc renameNoReplaceAt(dirfd: cint; src, dst: string): OSErrorCode =
+      ## ``renameatx_np(RENAME_EXCL)`` (macOS 10.12 and later).
+      if c_renameatx_np(dirfd, src.cstring, dirfd, dst.cstring, 0x4) != 0:
+        return osLastError()
+      OSErrorCode(0)
+  else:
+    proc renameNoReplaceAt(dirfd: cint; src, dst: string): OSErrorCode =
+      ## No exclusive rename here: the ``fstatat`` re-check stands alone.
+      OSErrorCode(EINVAL)
+
+  proc noExclusiveRename(err: OSErrorCode): bool =
+    ## Whether the exclusive rename is not available here (rather than
+    ## refused): an old kernel or file system (``EINVAL``, ``ENOSYS``,
+    ## ``ENOTSUP``, ``EOPNOTSUPP``), or a sandbox that blocks ``renameat2``
+    ## (``EPERM``). The plain rename that follows decides a real refusal.
+    err == OSErrorCode(EINVAL) or err == OSErrorCode(ENOSYS) or
+      err == OSErrorCode(ENOTSUP) or err == OSErrorCode(EOPNOTSUPP) or
+      err == OSErrorCode(EPERM)
+
+  proc renameIntoPlace(h: HeldFile; dirfd: cint; tmp: string;
+                       expected: HeldState) =
+    ## Renames ``tmp`` over the held file in ``dirfd``, after checking
+    ## again, just before the rename (``fstatat(AT_SYMLINK_NOFOLLOW)``),
+    ## that its name holds ``expected``: the same regular file, or nothing.
+    ## A new file is renamed exclusively (``RENAME_NOREPLACE`` /
+    ## ``RENAME_EXCL``); where that is not available (``noExclusiveRename``)
+    ## a plain rename follows the re-check. Raises ``CliRegisterError`` when
+    ## the name changed; the caller removes ``tmp``.
+    let leaf = extractFilename(h.path)
+    var st: Stat
+    let found = c_fstatat(dirfd, leaf.cstring, st, atSymlinkNoFollow) == 0
+    if not found and osLastError() != OSErrorCode(ENOENT):
+      raiseOSError(osLastError(), h.path)
+    if expected.exists:
+      if not found or not S_ISREG(st.st_mode) or
+          uint64(st.st_dev) != expected.dev or
+          uint64(st.st_ino) != expected.ino:
+        h.moved(h.path)
+    else:
+      if found:
+        h.moved(h.path)
+      let err = renameNoReplaceAt(dirfd, tmp, leaf)
+      if err == OSErrorCode(0):
+        return
+      if err == OSErrorCode(EEXIST):
+        h.moved(h.path)
+      if not noExclusiveRename(err):
+        raiseOSError(err, h.path)
+    if c_renameat(dirfd, tmp.cstring, dirfd, leaf.cstring) != 0:
+      raiseOSError(osLastError(), h.path)
+
+  proc refuseOwner(h: HeldFile; what: string; owner: int) {.noreturn.} =
+    ## The owner rule's refusal, naming the path, its owner and the way out.
+    let euid = int(geteuid())
+    let wayOut =
+      if euid == 0:
+        "run it as that user without sudo, or register per user without " &
+          "--system"
+      elif owner == 0:
+        "this account cannot register there; run it as uid 0 (a " &
+          "system-wide registration: with sudo and --system), or register " &
+          "per user"
+      else:
+        "this account cannot register there; run it as uid " & $owner &
+          ", or register where this account owns the directory"
+    raise newException(CliRegisterError, h.asked & ": " & what &
+      " is owned by uid " & $owner & ", and this process runs as uid " &
+      $euid & "; " & wayOut & "; nothing written")
+
+  proc requireOwner(h: HeldFile; state: HeldState; dirfd: cint = -1) =
+    ## The writer runs as the owner of the file's directory (``dirfd``, or
+    ## the anchor when the directory does not exist yet) and of the file it
+    ## replaces or removes. Refused rather than ``fchown``ed: only root
+    ## could, and root writing in a directory another account owns is what
+    ## this guards against (that account can change the directory's entries
+    ## during the write); the rename would also make the writer the owner.
+    let euid = int(geteuid())
+    var dirOwner = h.uid
+    var dirPath = h.anchor
+    if dirfd >= 0:
+      var st: Stat
+      if fstat(dirfd, st) != 0:
+        raiseOSError(osLastError(), parentDir(h.path))
+      dirOwner = int(st.st_uid)
+      dirPath = parentDir(h.path)
+    # A file left by another account in a directory one of them owns: the
+    # two rules would point at each other, so the way out is by hand.
+    if state.exists and state.uid != dirOwner and
+        (dirOwner == euid or state.uid == euid):
+      raise newException(CliRegisterError, h.asked & ": " & h.path &
+        " is owned by uid " & $state.uid & " in " & dirPath &
+        ", which uid " & $dirOwner & " owns; remove it by hand as uid " &
+        $dirOwner & ", then register as that user; nothing written")
+    if dirOwner != euid:
+      refuseOwner(h, dirPath, dirOwner)
+    if state.exists and state.uid != euid:
+      refuseOwner(h, h.path, state.uid)
+
+  proc syncDir(h: HeldFile; dirfd: cint) =
+    ## ``fsync`` of the file's directory, so a rename or removal survives a
+    ## crash. A directory opened for search only (``O_PATH``: it grants no
+    ## read) cannot be synced (``EBADF``), and a file system without a
+    ## directory ``fsync`` (``EINVAL``, ``ENOTSUP``, ``EOPNOTSUPP``: legacy
+    ## 9p, vboxsf) cannot either; both are skipped, as PostgreSQL's
+    ## ``fsync_fname`` skips them. Any other failure is an error.
+    if fsync(dirfd) != 0:
+      let err = osLastError()
+      if err notin [OSErrorCode(EBADF), OSErrorCode(EINVAL),
+          OSErrorCode(ENOTSUP), OSErrorCode(EOPNOTSUPP)]:
+        raiseOSError(err, parentDir(h.path))
+
+  proc createTemp(h: HeldFile; dirfd: cint; mode: int;
+                  suffix: proc (): string = randomTempSuffix):
+                  tuple[fd: cint; name: string] =
+    ## A new temporary file beside the held file (``tempName``), created
+    ## ``O_CREAT|O_EXCL|O_NOFOLLOW`` with ``mode`` (``0666`` and the umask
+    ## when ``mode`` is -1). A taken name (``EEXIST``) is never opened:
+    ## another random name is tried, up to ``tempNames``, and then the
+    ## write is refused.
+    for _ in 0 ..< tempNames:
+      let name = tempName(h, suffix())
+      let fd = c_openat(dirfd, name.cstring,
+        O_WRONLY or O_CREAT or O_EXCL or oNoFollow or oCloExec,
+        Mode(if mode >= 0: mode else: 0o666))
+      if fd >= 0:
+        return (fd, name)
+      if osLastError() != OSErrorCode(EEXIST):
+        raiseOSError(osLastError(), parentDir(h.path) / name)
+    raise newException(CliRegisterError, h.asked & ": " & $tempNames &
+      " temporary names beside " & h.path & " were all taken; nothing " &
+      "written")
+
+  proc permBits(mode: set[FilePermission]): int =
+    const bits = [(fpUserRead, 0o400), (fpUserWrite, 0o200),
+      (fpUserExec, 0o100), (fpGroupRead, 0o40), (fpGroupWrite, 0o20),
+      (fpGroupExec, 0o10), (fpOthersRead, 0o4), (fpOthersWrite, 0o2),
+      (fpOthersExec, 0o1)]
+    for (p, b) in bits:
+      if p in mode: result = result or b
+
+else:
+  const
+    createNew = 1'i32
+      ## ``CREATE_NEW``: fails when the name exists, whatever it is.
+    fileFlagOpenReparsePoint = 0x00200000'i32
+      ## ``FILE_FLAG_OPEN_REPARSE_POINT``: a link at the name is the object.
+    errorFileExists = 80'i32
+    errorAlreadyExists = 183'i32
+
+  proc winState(path: string): HeldState =
+    ## The file at ``path`` as one look finds it, its link not followed:
+    ## absent, or its identity (volume serial number and file index).
+    if not fileExists(path) and not symlinkExists(path):
+      return HeldState()
+    let info = getFileInfo(path, followSymlink = false)
+    HeldState(exists: true, dev: cast[uint64](int64(info.id.device)),
+      ino: cast[uint64](int64(info.id.file)), uid: -1)
+
+  proc writeNew(path, content: string): bool =
+    ## Creates ``path`` exclusively (``CREATE_NEW``, a link at the name not
+    ## followed) and writes and flushes ``content``; false, with nothing
+    ## opened, when the name exists.
+    let handle = createFileW(newWideCString(path), GENERIC_WRITE, 0, nil,
+      createNew, FILE_ATTRIBUTE_NORMAL or fileFlagOpenReparsePoint, 0)
+    if handle == INVALID_HANDLE_VALUE:
+      let err = osLastError()
+      if err == OSErrorCode(errorFileExists) or
+          err == OSErrorCode(errorAlreadyExists):
+        return false
+      raiseOSError(err, path)
+    var ok = false
+    try:
+      var off = 0
+      while off < content.len:
+        var written: int32 = 0
+        if writeFile(handle, unsafeAddr content[off],
+            int32(content.len - off), addr written, nil) == 0:
+          raiseOSError(osLastError(), path)
+        off += int(written)
+      if flushFileBuffers(handle) == 0:
+        raiseOSError(osLastError(), path)
+      ok = true
+    finally:
+      discard closeHandle(handle)
+      if not ok:
+        # The file this call created, by its name: removed on every failure.
+        discard tryRemoveFile(path)
+    true
+
+  proc createTempWin(h: HeldFile; content: string): string =
+    ## A new temporary file beside the held file (``tempName``) holding
+    ## ``content``, created exclusively; a taken name is never opened:
+    ## another random name is tried, up to ``tempNames``, and then the
+    ## write is refused.
+    for _ in 0 ..< tempNames:
+      let tmp = parentDir(h.path) / tempName(h, randomTempSuffix())
+      if writeNew(tmp, content):
+        return tmp
+    raise newException(CliRegisterError, h.asked & ": " & $tempNames &
+      " temporary names beside " & h.path & " were all taken; nothing " &
+      "written")
+
+proc readHeldState(h: HeldFile): tuple[content: string; state: HeldState] =
+  ## The held file's bytes and the identity of the file they came from;
+  ## ("", absent) when it does not exist.
+  when defined(windows):
+    let state = winState(h.path)
+    if not state.exists:
+      return ("", state)
+    (readFile(h.path), state)
+  else:
+    let dirfd = openFileDir(h, create = false)
+    if dirfd < 0:
+      return ("", HeldState())
+    defer: discard posix.close(dirfd)
+    readIn(h, dirfd)
+
+proc readHeld(h: HeldFile): string =
+  ## The held file's bytes, "" when it does not exist.
+  readHeldState(h).content
+
+proc removeHeld(h: HeldFile; prior: string; expected: HeldState) =
+  ## Removes the held file, after checking again, just before the removal,
+  ## that its name holds ``expected``, the file that was judged, with the
+  ## bytes ``prior`` that were judged (absent is fine), and that the writer
+  ## owns it and its directory (POSIX).
+  when defined(windows):
+    let state = winState(h.path)
+    if not state.exists:
+      return
+    if not sameFile(state, expected) or readFile(h.path) != prior:
+      h.moved(h.path)
+    removeFile(h.path)
+  else:
+    let dirfd = openFileDir(h, create = false)
+    if dirfd < 0:
+      return
+    defer: discard posix.close(dirfd)
+    let (now, state) = readIn(h, dirfd)
+    if not state.exists:
+      return
+    if not sameFile(state, expected) or now != prior:
+      h.moved(h.path)
+    requireOwner(h, state, dirfd)
+    if c_unlinkat(dirfd, extractFilename(h.path).cstring, 0) != 0 and
+        osLastError() != OSErrorCode(ENOENT):
+      raiseOSError(osLastError(), h.path)
+    syncDir(h, dirfd)
+
+proc replaceAtomically(h: HeldFile; content, prior: string;
+                       expected: HeldState;
                        recompute: proc (current: string): string = nil;
                        mode: set[FilePermission] = {}) =
-  ## Replaces (or creates) ``path`` with ``content`` through a temporary
-  ## file in its directory and a rename. ``prior`` is what ``path`` held
-  ## (or "") when ``content`` was computed; if it holds something else just
-  ## before the rename and ``recompute`` is given, the content is computed
-  ## again from what it holds now and the write retried (a few times);
-  ## without ``recompute`` the write goes ahead. An existing file's
-  ## permission bits are kept; a new one gets ``mode`` (when not empty).
-  let dir = parentDir(path)
-  createDir(dir)
-  var content = content
-  var prior = prior
-  for attempt in 0 ..< 5:
-    inc tempCounter
-    let tmp = dir / ("." & extractFilename(path) & ".clispec-" &
-      $getCurrentProcessId() & "-" & $tempCounter & ".tmp")
-    try:
-      var f: File
-      if not open(f, tmp, fmWrite):
-        raise newException(IOError, "cannot create " & tmp)
+  ## Replaces (or creates) the held file with ``content`` through a
+  ## temporary file in its directory and a rename. ``prior`` is what it held
+  ## (or "") when ``content`` was computed, and ``expected`` the file those
+  ## bytes were read from (``readHeldState``), the one the caller judged.
+  ## Just before the rename the name is checked again to hold that same
+  ## file, or nothing when nothing was read. If it changed and ``recompute``
+  ## is given, the content is computed again from what it holds now, and
+  ## that file becomes the expected one (a few times); without ``recompute``
+  ## the write is refused. An existing file's permission bits are kept; a
+  ## new one gets ``mode`` (when not empty). On POSIX the owner rule
+  ## (``requireOwner``) is checked before anything is created, and again
+  ## just before the rename.
+  when defined(windows):
+    createDir(parentDir(h.path))
+    var content = content
+    var prior = prior
+    var expected = expected
+    for attempt in 0 ..< 5:
+      if recompute == nil and not sameFile(winState(h.path), expected):
+        h.moved(h.path)
+      let tmp = createTempWin(h, content)
       try:
-        # The mode first, while the file is still empty: created from the
-        # umask, it may be readable by others, and a private rc file's text
-        # must not be, not even until the rename.
-        when not defined(windows):
-          if fileExists(path):
-            setFilePermissions(tmp, getFilePermissions(path))
-          elif mode != {}:
-            setFilePermissions(tmp, mode)
-        f.write(content)
-        flushToDisk(f)
-      finally:
-        close(f)
-      let now = readOrEmpty(path)
-      if now != prior and recompute != nil and attempt < 4:
-        # Changed under us: start again from what it holds now.
-        removeFile(tmp)
-        prior = now
-        content = recompute(now)
-        if content == now:
-          return
-        continue
-      moveFile(tmp, path)
-      syncDir(dir)
-      return
-    except CatchableError:
-      try:
-        if fileExists(tmp): removeFile(tmp)
+        let state = winState(h.path)
+        let now = if state.exists: readFile(h.path) else: ""
+        if not sameFile(state, expected) or now != prior:
+          if recompute == nil or attempt == 4:
+            h.moved(h.path)
+          # Changed under us: start again from what it holds now.
+          removeFile(tmp)
+          prior = now
+          expected = state
+          content = recompute(now)
+          if content == now:
+            return
+          continue
+        # A new file is moved without MOVEFILE_REPLACE_EXISTING: an entry
+        # that appeared since the last look is not replaced.
+        let flags =
+          if expected.exists: MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH
+          else: MOVEFILE_WRITE_THROUGH
+        if moveFileExW(newWideCString(tmp), newWideCString(h.path), flags) == 0:
+          let err = osLastError()
+          # A new file whose name was taken since the last look: a changed
+          # path, as EEXIST is on POSIX.
+          if not expected.exists and (err == OSErrorCode(errorFileExists) or
+              err == OSErrorCode(errorAlreadyExists)):
+            h.moved(h.path)
+          raiseOSError(err, h.path)
+        return
       except CatchableError:
-        discard
-      raise
+        try:
+          if fileExists(tmp): removeFile(tmp)
+        except CatchableError:
+          discard
+        raise
+  else:
+    var dirfd = openFileDir(h, create = false)
+    if dirfd < 0:
+      # The owner rule before any directory is created for the file.
+      requireOwner(h, HeldState())
+      dirfd = openFileDir(h, create = true)
+    defer: discard posix.close(dirfd)
+    var content = content
+    var prior = prior
+    var expected = expected
+    for attempt in 0 ..< 5:
+      let (existing, here) = leafState(h, dirfd)
+      # The owner first, before the temporary file is created.
+      requireOwner(h, here, dirfd)
+      if recompute == nil and not sameFile(here, expected):
+        h.moved(h.path)
+      # The mode first, while the file is still empty: a private rc file's
+      # text must not be readable by others, not even until the rename.
+      let final =
+        if existing >= 0: existing
+        elif mode != {}: permBits(mode)
+        else: -1
+      let (fd, tmp) = createTemp(h, dirfd, final)
+      var done = false
+      var isOpen = true
+      try:
+        if final >= 0 and fchmod(fd, Mode(final)) != 0:
+          raiseOSError(osLastError(), parentDir(h.path) / tmp)
+        var off = 0
+        while off < content.len:
+          let n = posix.write(fd, unsafeAddr content[off], content.len - off)
+          if n < 0:
+            if osLastError() == OSErrorCode(EINTR): continue
+            raiseOSError(osLastError(), parentDir(h.path) / tmp)
+          off += n
+        if fsync(fd) != 0:
+          raiseOSError(osLastError(), parentDir(h.path) / tmp)
+        isOpen = false
+        if posix.close(fd) != 0:
+          raiseOSError(osLastError(), parentDir(h.path) / tmp)
+        let (now, state) = readIn(h, dirfd)
+        if not sameFile(state, expected) or now != prior:
+          if recompute == nil or attempt == 4:
+            h.moved(h.path)
+          # Changed under us (an editor saved it): judge what it holds now.
+          discard c_unlinkat(dirfd, tmp.cstring, 0)
+          done = true
+          prior = now
+          expected = state
+          content = recompute(now)
+          if content == now:
+            return
+          continue
+        requireOwner(h, state, dirfd)
+        renameIntoPlace(h, dirfd, tmp, expected)
+        done = true
+        syncDir(h, dirfd)
+        return
+      except CatchableError:
+        if isOpen:
+          discard posix.close(fd)
+        if not done:
+          discard c_unlinkat(dirfd, tmp.cstring, 0)
+        raise
 
 # ---------------------------------------------------------------------------
 # Which file to write, and whether it may be written.
@@ -565,9 +1416,19 @@ proc rcWritePath(path: string; root = ""): string =
         raise newException(CliRegisterError, path & " is a chain of more " &
           "than " & $maxLinks & " symlinks; nothing written")
       let link = target
-      target = expandSymlink(link)
-      if not target.isAbsolute:
-        target = parentDir(link) / target
+      when defined(windows):
+        target = expandSymlink(link)
+        if not target.isAbsolute:
+          # From the directory the link is in, as the kernel reads it: that
+          # directory resolved, so a ``..`` in the target leaves the real
+          # directory, not the spelling of it in ``link``.
+          let dir = parentDir(absolutePath(link))
+          target = (try: expandFilename(dir) except OSError: dir) / target
+      else:
+        # From the directory the link is in, resolved as the kernel reads
+        # it (so a ``..`` in the target leaves the real directory), every
+        # link on the way and the link itself judged (``linkJudged``).
+        target = chainHop(link, path, storeOwned)
       target = normalizedPath(target)
       if storeOwned(target):
         raise newException(CliRegisterError, path &
@@ -580,10 +1441,13 @@ proc rcWritePath(path: string; root = ""): string =
     # The real file, every directory link resolved too, so that the
     # temporary file is created beside it and the rename stays in its
     # directory.
-    try:
-      target = expandFilename(target)
-    except OSError:
-      discard
+    when defined(windows):
+      try:
+        target = expandFilename(target)
+      except OSError:
+        discard
+    else:
+      target = resolveTrusted(absolutePath(target), path)
     if storeOwned(target):
       raise newException(CliRegisterError, path &
         " is a symlink into the Nix store (" & target & "), " &
@@ -917,15 +1781,17 @@ proc cliEnsureCompletionFile*(path, content: string; shell: CliShell;
   try:
     let writePath = rcWritePath(path, root)
     requireUnderRoot(root, writePath)
-    if fileExists(writePath):
-      let existing = readFile(writePath)
+    let held = holdFile(writePath, path)
+    # The file judged below is the one replaced: its identity goes with it.
+    let (existing, judged) = readHeldState(held)
+    if judged.exists:
       if existing == content and not reinstall:
         return (crUnchanged, "")
       if not cliIsGeneratedCompletionScript(existing, shell, program):
         return (crRefusedForeign, "it is not a " & program &
           " completion script generated by clispec; remove or move it " &
           "and run this again")
-    replaceAtomically(writePath, content, readOrEmpty(writePath),
+    replaceAtomically(held, content, existing, judged,
       mode = {fpUserRead, fpUserWrite, fpGroupRead, fpOthersRead})
     (crInstalled, "")
   except CliRegisterError as err:
@@ -942,12 +1808,17 @@ proc cliRemoveCompletionFile*(path: string; shell: CliShell; program: string;
     if not exists(path):
       return (crAbsent, "")
     requireUnderRoot(root, path)
-    if symlinkExists(path) or
-        not cliIsGeneratedCompletionScript(readFile(path), shell, program):
+    # A link is someone else's: kept as it is, and never followed.
+    if symlinkExists(path):
       return (crKeptForeign, "it is not a " & program &
         " completion script generated by clispec")
-    removeFile(path)
-    syncDir(parentDir(path))
+    let held = holdFile(path, path)
+    # The file judged clispec's is the one removed (``removeHeld``).
+    let (existing, judged) = readHeldState(held)
+    if not cliIsGeneratedCompletionScript(existing, shell, program):
+      return (crKeptForeign, "it is not a " & program &
+        " completion script generated by clispec")
+    removeHeld(held, existing, judged)
     (crRemoved, "")
   except CatchableError as err:
     (crFailed, err.msg)
@@ -962,7 +1833,7 @@ proc cliEnsureProfileBlock*(path, tag, body: string; powerShell = false;
   try:
     let writePath = rcWritePath(path, root)
     requireUnderRoot(root, writePath)
-    let isNew = not fileExists(writePath)
+    let held = holdFile(writePath, path)
     proc compute(current: string): string =
       if powerShell:
         let (enc, text) =
@@ -972,7 +1843,8 @@ proc cliEnsureProfileBlock*(path, tag, body: string; powerShell = false;
         else: encodeProfile(enc, next)
       else:
         withBlock(current, tag, body, path)
-    let prior = readOrEmpty(writePath)
+    let (prior, judged) = readHeldState(held)
+    let isNew = not judged.exists
     let current =
       if powerShell and prior.len > 0: decodeProfile(prior).text else: prior
     let found = blockBody(current, tag, path)
@@ -982,7 +1854,7 @@ proc cliEnsureProfileBlock*(path, tag, body: string; powerShell = false;
       return (crUnchanged, "")
     let next = compute(prior)
     if next != prior or isNew:
-      replaceAtomically(writePath, next, prior, compute,
+      replaceAtomically(held, next, prior, judged, compute,
         mode = {fpUserRead, fpUserWrite, fpGroupRead, fpOthersRead})
     (crInstalled, "")
   except CliRegisterError as err:
@@ -1001,7 +1873,8 @@ proc cliRemoveProfileBlock*(path, tag: string; powerShell = false;
       return (crAbsent, "")
     let writePath = rcWritePath(path, root)
     requireUnderRoot(root, writePath)
-    let prior = readFile(writePath)
+    let held = holdFile(writePath, path)
+    let (prior, judged) = readHeldState(held)
     let (enc, text) =
       if powerShell: decodeProfile(prior) else: (teAscii, prior)
     if not blockBody(text, tag, path).found:
@@ -1015,14 +1888,15 @@ proc cliRemoveProfileBlock*(path, tag: string; powerShell = false;
         withoutBlock(current, tag, path)
     let rest = withoutBlock(text, tag, path)
     if rest.len == 0:
-      removeFile(writePath)
-      syncDir(parentDir(writePath))
+      removeHeld(held, prior, judged)
     else:
       let next = if powerShell: encodeProfile(enc, rest) else: rest
-      replaceAtomically(writePath, next, prior, compute)
-      # A concurrent edit that left nothing else: the file goes.
-      if readOrEmpty(writePath).len == 0:
-        removeFile(writePath)
+      replaceAtomically(held, next, prior, judged, compute)
+      # A concurrent edit that left nothing else: the file goes, the one
+      # just read.
+      let (after, state) = readHeldState(held)
+      if after.len == 0:
+        removeHeld(held, after, state)
     (crRemoved, "")
   except CliRegisterError as err:
     (crRefusedForeign, err.msg)
