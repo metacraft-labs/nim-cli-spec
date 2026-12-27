@@ -193,6 +193,17 @@ when not defined(windows):
       if not s.pump(quietMs):
         return
 
+  proc awaitPrompt*(s: var Session; timeoutMs: int) =
+    ## Waits until the shell has printed its first prompt and gone quiet.
+    ## Quiet alone does not mean started: a shell prints nothing while it
+    ## loads its startup files, and PowerShell loses a command typed before
+    ## its prompt. The prompt is taken to end in ``> ``, as ``PS1`` in
+    ## ``e2eShellEnv`` and fish's and PowerShell's own do. Where a system
+    ## startup file sets another one, this waits the whole ``timeoutMs`` and
+    ## goes on: that costs time and fails nothing.
+    discard s.waitFor("> ", timeoutMs)
+    s.settle(1500, timeoutMs)
+
   proc lineAfter*(s: var Session; marker: string; timeoutMs: int): string =
     ## The rest of the line on which ``marker`` next appears.
     let at = s.waitFor(marker, timeoutMs)

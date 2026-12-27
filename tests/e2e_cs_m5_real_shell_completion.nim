@@ -71,7 +71,7 @@ import std/[base64, os, osproc, streams, strtabs, strutils, tempfiles, times,
   unittest]
 
 import ./[powershell_driver, pty_session]
-import clispec/[completion, completion_register]
+import clispec/[completion, completion_install, completion_register]
 
 when not defined(windows):
   import std/posix
@@ -225,10 +225,10 @@ when not defined(windows):
                 startMs: int; spaceAfterTab = false): seq[Outcome] =
     ## ``PATH`` set again and ``shx`` found, the control case, then the
     ## script, then every case; the test body compares each outcome.
-    ## Nothing is typed until the shell has started and gone quiet: .NET
+    ## Nothing is typed until the shell shows its prompt and is quiet: .NET
     ## reads the terminal's answer to its cursor query from the same input,
     ## so PowerShell mishandles typeahead.
-    s.settle(1500, startMs)
+    s.awaitPrompt(startMs)
     result.add(Outcome(label: "started", expected: "ready",
       got: (if s.ready(echoReady, startMs): "ready" else: "no ready marker")))
     # Startup files the shell reads despite its options may have replaced
@@ -260,7 +260,7 @@ when not defined(windows):
     ## For a shell whose startup files did (or, after the removal, did not)
     ## load the script: ``PATH`` set again and ``shx`` found, then every
     ## case when ``completes``, else the control case alone.
-    s.settle(1500, startMs)
+    s.awaitPrompt(startMs)
     result.add(Outcome(label: "started", expected: "ready",
       got: (if s.ready(echoReady, startMs): "ready" else: "no ready marker")))
     s.settle(300, 10_000)
@@ -438,14 +438,27 @@ suite "e2e_cs_m5_real_shell_completion":
             space))
       # The user's own startup files, before anything is registered.
       let zshrcBefore = "autoload -U compinit && compinit -u -D\n"
-      let bashrcBefore = "# the user's own ~/.bashrc\n"
+      # Where bash-completion is installed the registration leaves
+      # ``~/.bashrc`` alone and relies on the startup files to load
+      # bash-completion, as a distribution's default ``~/.bashrc`` does. So
+      # does this one: the dev shell's copy, or the installed one without it.
+      let bashCompletion = cliBashCompletionInstalled()
+      var bashrcBefore = "# the user's own ~/.bashrc\n"
+      if bashCompletion:
+        var loader = getEnv("CLISPEC_E2E_BASH_COMPLETION")
+        if loader.len == 0:
+          for path in cliBashCompletionLoaders():
+            if fileExists(path):
+              loader = path
+              break
+        bashrcBefore.add(". " & quoteShell(loader) & "\n")
       writeFile(home / ".zshrc", zshrcBefore)
       writeFile(home / ".bashrc", bashrcBefore)
       var reg = CliCompletionRegistration(program: "shx", scope: cisUser,
         env: CliInstallEnv(home: home, xdgDataHome: scratch / "data",
           xdgConfigHome: scratch / "config", zdotdir: home),
         systemRoot: scratch / "no-system-root",
-        bashCompletionInstalled: cliBashCompletionInstalled(),
+        bashCompletionInstalled: bashCompletion,
         script: proc (shell: CliShell): string =
           let (output, code) = execCmdEx(quoteShellCommand(
             [binDir / addFileExt("shx", ExeExt), "completion", $shell]))

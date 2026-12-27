@@ -222,7 +222,7 @@ when not defined(windows):
     ## ``PATH`` set again, the control before any script, the control
     ## under the script that announces nothing, then the script and every
     ## case.
-    s.settle(1500, startMs)
+    s.awaitPrompt(startMs)
     result.add(Outcome(label: "started", expected: "ready",
       got: (if s.ready(echoReady, startMs): "ready" else: "no ready marker")))
     result.add(Outcome(label: "PATH set", expected: "ready",
