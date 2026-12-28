@@ -222,6 +222,7 @@ suite "test_cs_m2_model_round_trip":
     check p.configKey == "build.jobs"
     check p.declaredIn == @["build"]
     check p.placement == capAfterSubcommand
+    check p.repeated == false
 
   test "tags: separator, append, values of the element type":
     let p = build.paramNamed("tags")

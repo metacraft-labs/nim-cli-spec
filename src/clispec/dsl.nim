@@ -863,6 +863,7 @@ proc parseCliParam*[P](node: NimNode;
   var keyNode, envNode, defaultNode, perSourceNode: NimNode = nil
   var acceptsNextWordNode, refuseFalseNode, restNode: NimNode = nil
   var afterSeparatorNode, separatorNode, sourcesNode: NimNode = nil
+  var repeatedNode: NimNode = nil
   var completeAsNode, requiredAfterSeparatorNode: NimNode = nil
   for i in 2 ..< node.len:
     let arg = node[i]
@@ -1031,6 +1032,7 @@ proc parseCliParam*[P](node: NimNode;
           result.position = cliIntLit(value, result.position)
         of "repeated":
           result.repeated = cliBoolLit(value, result.repeated)
+          repeatedNode = arg
         else:
           consumed = false
       of cpkFlag:
@@ -1043,6 +1045,7 @@ proc parseCliParam*[P](node: NimNode;
           result.placement = cliPlacementLit(value, result.placement)
         of "repeated":
           result.repeated = cliBoolLit(value, result.repeated)
+          repeatedNode = arg
         else:
           consumed = false
     if not consumed:
@@ -1143,6 +1146,13 @@ proc parseCliParam*[P](node: NimNode;
       "to another command, so it applies to a `rest` or `afterSeparator` " &
       "positional, or to a `repeated` one for the words after --",
       completeAsNode)
+  if result.repeated and not result.counted:
+    # One occurrence per list element. A counted flag accumulates by
+    # occurrence and is an integer, so it is not a list.
+    if tc notin {tcUnknown, tcSeq}:
+      cliParamError(name, "repeated takes one occurrence per list " &
+        "element, so its type is a list (a seq), not " & result.nimType,
+        repeatedNode)
   if result.refuseFalse:
     if tc notin {tcUnknown, tcBool}:
       cliParamError(name, "refuseFalse applies to a switch (a bool), not " &
@@ -1663,7 +1673,13 @@ proc parseScopeImpl[C, P](body: NimNode; path: seq[string]; isRoot: bool;
   # ``cmdLocations`` mirrors the scope (``CliCommandLocations``): it starts
   # with the locations of what the scope inherits, and every parameter and
   # retired spelling added to the scope adds its own.
-  cmdLocations = CliCommandLocations(at: cliLocationOf(body),
+  # Nim 2.4's compile-time VM can destroy a ``NimNode`` argument when a
+  # generic object's ``seq`` field and its generic ``ext`` field are
+  # assigned in turn (``result.params = parent.params`` then
+  # ``result.ext = parent.ext``). Copy the trees first and walk the copies.
+  let stmts = copyNimTree(body)
+  let whole = copyNimTree(wholeBody)
+  cmdLocations = CliCommandLocations(at: cliLocationOf(stmts),
     params: parentLocations.params)
   result.path = path
   result.name = if path.len == 0: "" else: path[^1]
@@ -1684,8 +1700,8 @@ proc parseScopeImpl[C, P](body: NimNode; path: seq[string]; isRoot: bool;
   # The subcommand words opened in this scope (names and aliases), each with
   # the subcommand that owns it, for the collision check.
   var childWords: seq[tuple[word, owner: string]] = @[]
-  walkScope[C, P](result, cmdLocations, body, "",
-    ScopeContext(isRoot: isRoot, path: path, wholeBody: wholeBody,
+  walkScope[C, P](result, cmdLocations, stmts, "",
+    ScopeContext(isRoot: isRoot, path: path, wholeBody: whole,
       naming: naming),
     commands, groups, locations, helpGiven, longHelpGiven, childWords)
 
@@ -1951,6 +1967,9 @@ proc parseCliModel*[C, P](body: NimNode; rootExt: C): CliLocatedModel[C, P] =
   ## is read — the consumer's defaults, which every scope inherits unless a
   ## statement changes them.
   template model: untyped = result.model
+  # Same Nim 2.4 VM copy as ``parseScopeImpl``: keep an intact tree for the
+  # first pass over program-wide statements and for ``wholeBody``.
+  let body = copyNimTree(body)
   var root: CliCommand[C, P]
   root.ext = rootExt
   # The program-wide statements come first: the conventions decide every
@@ -2258,6 +2277,10 @@ proc cliModelTypeChecks*[C, P](located: CliLocatedModel[C, P]): NimNode =
         result.add(cliFailWhenNot(infix(typeNode, "is", ident("seq")),
           prefix & "afterSeparator takes the words after --, so its type " &
           "is a list (a seq), not " & param.nimType, locs.at))
+      if param.repeated and not param.counted:
+        result.add(cliFailWhenNot(infix(typeNode, "is", ident("seq")),
+          prefix & "repeated takes one occurrence per list element, so " &
+          "its type is a list (a seq), not " & param.nimType, locs.at))
       if param.negatable:
         result.add(cliFailWhenNot(infix(typeNode, "is", ident("bool")),
           prefix & "negatable requires bool, not " & param.nimType,

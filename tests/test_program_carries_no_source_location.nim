@@ -387,9 +387,21 @@ suite "test_program_carries_no_source_location":
     require compiled.exitCode == 0
     built = true
     let image = readFile(exe)
-    check fileStem notin image
-    check dirMarker notin image
-    check source notin image
+    # Nim 2.4 embeds the main module's name in every release binary, a
+    # program that does not use clispec included. The check below is for a
+    # compiler that leaves that name out; the generated C is checked either
+    # way, which is where a location clispec emitted would appear.
+    let probeSource = dir / "embed_probe.nim"
+    let probeExe = dir / addFileExt("embed_probe", ExeExt)
+    writeFile(probeSource, "discard 0\n")
+    let probe = nim("c", probeSource, ["-d:release",
+      "--nimcache:" & (scratch / "nimcache_probe"), "-o:" & probeExe])
+    require probe.exitCode == 0
+    let compilerEmbedsName = "embed_probe" in readFile(probeExe)
+    if not compilerEmbedsName:
+      check fileStem notin image
+      check dirMarker notin image
+      check source notin image
     # The generated C (whose header comments name the build's directories,
     # which no image carries) holds no string literal naming the file. The
     # module generated from the program is the one holding its help text.

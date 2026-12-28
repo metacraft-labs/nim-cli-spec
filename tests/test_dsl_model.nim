@@ -38,6 +38,15 @@ macro compileTimeModel(body: untyped): untyped =
 
 suite "parameter declarations":
 
+  const twoFlags = plainCliModel:
+    flag verbose is bool
+    flag output is string
+
+  test "plainCliModel keeps every declared flag":
+    check twoFlags.root.params.len == 2
+    check twoFlags.root.params[0].name == "verbose"
+    check twoFlags.root.params[1].name == "output"
+
   const model = plainCliModel:
     call:
       pos source is string
@@ -97,6 +106,12 @@ suite "parameter declarations":
   test "placement: before and its `global` spelling":
     check cmd.paramNamed("late").placement == capBeforeSubcommand
     check cmd.paramNamed("early").placement == capBeforeSubcommand
+
+  test "a counted flag may accumulate without a seq type":
+    const counted = plainCliModel:
+      flag quiet is int, counted = true
+    check counted.root.paramNamed("quiet").counted
+    check counted.root.paramNamed("quiet").nimType == "int"
 
   test "flag accepts the older `flag(<name>, <Type>)` spelling":
     let p = cmd.paramNamed("oldStyle")

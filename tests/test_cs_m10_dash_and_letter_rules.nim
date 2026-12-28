@@ -352,8 +352,10 @@ suite "test_cs_m10_dash_and_letter_rules":
     let bj = parseJson(Before.helpJson())
     check fj["parsing"]["rules"] == %*["equalsTakesNext", "helpWord",
       "loneDashesAreFlags", "exactOneLetterFlags"]
-    check fj["command"] == parseJson(($bj["command"]).replace("before",
-      "fork"))
+    # ``before`` is the other program's name and also a placement value;
+    # only the name in usage lines is rewritten.
+    check fj["command"] == parseJson(($bj["command"]).replace("before ",
+      "fork "))
     check cprLoneDashesAreFlags in Fork.cliModel.parseRules
     check cprExactOneLetterFlags in Fork.cliGrammar.parseRules
 

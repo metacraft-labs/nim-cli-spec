@@ -57,6 +57,9 @@ type
     nimType*: string
     kind*: CliParamKind
     format*: CliArgFormat
+    placement*: CliArgPlacement
+      ## ``CliParam.placement``: ``before`` flags of a subcommand may be
+      ## written in front of that subcommand's word as well as after it.
     alias*: string
       ## The declared spelling with any trailing ``=`` removed, or empty.
     short*: char
@@ -278,7 +281,8 @@ func toGrammarParam[P](p: CliParam[P]; declaredBy: int): CliGrammarParam =
                  else: p.name
   result = CliGrammarParam(name: p.name, longName: longName,
     nimType: p.nimType, kind: p.kind,
-    format: p.format, alias: stripAlias(p.alias), short: p.short,
+    format: p.format, placement: p.placement, alias: stripAlias(p.alias),
+    short: p.short,
     required: p.required, repeated: p.repeated, position: p.position,
     rest: p.rest, afterSeparator: p.afterSeparator,
     requiredAfterSeparator: p.requiredAfterSeparator,
@@ -297,6 +301,17 @@ func toGrammarParam[P](p: CliParam[P]; declaredBy: int): CliGrammarParam =
     completer: (if p.complete.isSet: p.complete.code else: ""),
     declaredIn: p.declaredIn,
     declaredBy: declaredBy, valueName: p.nimType)
+
+func cliChildBeforeFlags*(g: CliGrammar; command: int): seq[int] =
+  ## The flags a subcommand of ``command`` declares with
+  ## ``placement = before``: they may be written in front of that
+  ## subcommand's word. Inherited flags are not repeated here.
+  for child in g.commands[command].children:
+    for id in g.commands[child].ownParams:
+      let p = g.params[id]
+      if p.kind == cpkFlag and p.placement == capBeforeSubcommand and
+          csCli in p.sources:
+        result.add(id)
 
 func cliPositionals*(g: CliGrammar; command: int): seq[int] =
   ## The positional parameters of a command, in the order they are filled:
@@ -541,6 +556,38 @@ proc cliGrammarOf*[C, P](located: CliLocatedModel[C, P]; program: string;
                 wb & "' of command '" & b.path.join(" ") & "' under " &
                 "commandMatching " & $result.commandMatching,
                 at: locations.commands[child]))
+    # Two subcommands may declare the same ``before`` spelling; the
+    # parser binds it to whichever subcommand the line selects. They must
+    # agree on whether the flag takes a value, so the word after it is
+    # read the same way before the subcommand is known.
+    var beforeShapes: seq[tuple[spelling, shape, owner: string]] = @[]
+    for child in cmd.children:
+      for id in result.commands[child].ownParams:
+        let p = result.params[id]
+        if p.kind != cpkFlag or p.placement != capBeforeSubcommand:
+          continue
+        let shape = p.nimType & "/" & $p.format & "/" & $p.counted & "/" &
+          $p.hasOptionalValue & "/" & $p.negatable
+        var spellings = @["--" & (if p.longName.len > 0: p.longName else: p.name)]
+        if p.alias.len > 0 and p.alias notin spellings:
+          spellings.add(p.alias)
+        if p.short != '\0' and ("-" & p.short) notin spellings:
+          spellings.add("-" & p.short)
+        for spelling in spellings:
+          var seen = false
+          for prev in beforeShapes:
+            if prev.spelling == spelling:
+              seen = true
+              if prev.shape != shape:
+                problems.add(CliGrammarProblem(message: "clispec: parameter '" &
+                  p.name & "': spelling '" & spelling &
+                  "' is a `placement = before` flag of both " & prev.owner &
+                  " and command '" & result.commands[child].path.join(" ") &
+                  "', so the two declarations must take a value the same way",
+                  at: locations.commands[child]))
+          if not seen:
+            beforeShapes.add((spelling, shape,
+              "command '" & result.commands[child].path.join(" ") & "'"))
     for id in cmd.params:
       let p = result.params[id]
       if p.kind != cpkPositional:

@@ -60,6 +60,12 @@
 ##   one of its ``aliases``). When the command also has a ``call:``, a word
 ##   that names no subcommand, or a flag (or a cluster of short flags) only
 ##   the ``call:`` declares, runs the ``call:`` instead.
+## * A flag declared ``placement = after`` (the default of a subcommand's
+##   own flags) is accepted only after that subcommand's word. A flag
+##   declared ``placement = before`` (the default of a flag directly under
+##   ``cli:``) is accepted on either side of the word. Two subcommands may
+##   declare the same ``before`` spelling; the occurrence in front of the
+##   word binds to the subcommand the line selects.
 ## * Positionals fill in ``position`` order; a list positional takes every
 ##   word the positionals declared after it do not need.
 ## * ``--help`` and ``-h`` request help (``--help=json`` the machine-readable
@@ -582,6 +588,10 @@ func cliFlagSuggestions*(g: CliGrammar; command: int; word: string;
   if g.commands[command].children.len > 0 and
       g.commands[command].callChild >= 0:
     scope.add(g.commands[g.commands[command].callChild].params)
+  if g.commands[command].children.len > 0:
+    for id in cliChildBeforeFlags(g, command):
+      if id notin scope:
+        scope.add(id)
   var candidates: seq[CliSuggestionCandidate] = @[]
   for id in scope:
     let p = g.params[id]
@@ -757,11 +767,6 @@ proc cliTokenize*(g: CliGrammar; argv: openArray[string];
       node = g.commands[node].callChild
       selected.add(node)
 
-  proc enter(next: int) =
-    node = next
-    selected.add(next)
-    descend()
-
   proc addCandidate(id: int; c: CliCandidate) =
     candidates[id].add(c)
     # ``alsoSets``: every occurrence (of a switch, one that sets it to true)
@@ -775,6 +780,37 @@ proc cliTokenize*(g: CliGrammar; argv: openArray[string];
       candidates[a.id].add(CliCandidate(source: csCli, form: ccfValue,
         text: a.text, argvIndex: c.argvIndex, valueArgvIndex: -1,
         spelling: c.spelling, setBy: p.name))
+
+  var pendingBefore: seq[tuple[word: string, candidate: CliCandidate]] = @[]
+    ## Flags of ``placement = before`` seen before the subcommand word.
+    ## Bound when that word selects the command that declares them.
+
+  proc bindPendingBefore() =
+    ## Attach pending ``before`` flags to the command now selected. A
+    ## command that still has subcommands keeps a flag none of its own
+    ## declarations match, so a nested ``before`` flag can bind later.
+    if pendingBefore.len == 0:
+      return
+    var remain: seq[tuple[word: string, candidate: CliCandidate]] = @[]
+    let scope = g.commands[node].params
+    for item in pendingBefore:
+      let m = if item.word.startsWith("--"): matchLong(g, scope, item.word)
+              else: matchSingleDash(g, scope, item.word)
+      if m.found and g.params[m.id].placement == capBeforeSubcommand:
+        var c = item.candidate
+        c.spelling = m.spelling
+        addCandidate(m.id, c)
+      elif g.commands[node].children.len > 0:
+        remain.add(item)
+      else:
+        fail(cekUnknownFlag, item.candidate.argvIndex, item.candidate.spelling)
+    pendingBefore = remain
+
+  proc enter(next: int) =
+    node = next
+    selected.add(next)
+    descend()
+    bindPendingBefore()
 
   proc switchCandidate(id, at: int; spelling, text: string): CliCandidate {.
       raises: [CliUsageError].} =
@@ -1046,6 +1082,14 @@ proc cliTokenize*(g: CliGrammar; argv: openArray[string];
       if cm.found:
         enter(g.commands[node].callChild)
         m = cm
+    var pendingThis = false
+    if not m.found and g.commands[node].children.len > 0:
+      let beforeScope = cliChildBeforeFlags(g, node)
+      let bm = if word.startsWith("--"): matchLong(g, beforeScope, word)
+               else: matchSingleDash(g, beforeScope, word)
+      if bm.found:
+        m = bm
+        pendingThis = true
     if not m.found and not word.startsWith("--"):
       # A cluster of short spellings: ``-vvq``, ``-j4``, ``-vo out``. Read
       # against the command's flags first; for a command with subcommands
@@ -1186,7 +1230,10 @@ proc cliTokenize*(g: CliGrammar; argv: openArray[string];
       if c.form == ccfValue:
         c.valueArgvIndex = i + 1
       inc i
-    addCandidate(m.id, c)
+    if pendingThis:
+      pendingBefore.add((word, c))
+    else:
+      addCandidate(m.id, c)
     inc i
 
   # End of argv: a command with subcommands needs one, unless it has a call:.
@@ -1196,6 +1243,11 @@ proc cliTokenize*(g: CliGrammar; argv: openArray[string];
     else:
       fail(cekMissingSubcommand, -1, "",
         expected = subcommandWords(g, node))
+  if pendingBefore.len > 0:
+    bindPendingBefore()
+    if pendingBefore.len > 0:
+      fail(cekUnknownFlag, pendingBefore[0].candidate.argvIndex,
+        pendingBefore[0].candidate.spelling)
 
   # Positionals, in position order. A list positional takes what the
   # positionals after it do not need. An ``afterSeparator`` positional took
