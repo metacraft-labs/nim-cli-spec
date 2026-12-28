@@ -13,13 +13,18 @@
 ##
 ## Every comparison is against the exact sequence of candidates (values and
 ## descriptions), never "contains", so an extra or a missing candidate
-## fails. The second suite checks the protocol answer the shell scripts
-## read (``completionReply``): its per-shell line format, bash's reading of
-## the raw command line and its quoting, PowerShell's encoded words and
-## quoting, and the request raised from ``load``. The third checks, on any
-## OS, the command line the end-to-end test runs PowerShell with
-## (``tests/powershell_driver.nim``): no script file, so no execution
-## policy can refuse it on Windows.
+## fails. Completion follows the parser: under ``flagMatching`` a spelling
+## is offered for a prefix the parser would accept, and under
+## ``colonValues`` / ``shortEquals`` a short flag's attached value is
+## completed as ``--flag=`` already is. Each candidate offered there is
+## also accepted by the parser. Without those rules, ``-o:f`` and ``-o=f``
+## stay a cluster or a value, as today. The second suite checks the
+## protocol answer the shell scripts read (``completionReply``): its
+## per-shell line format, bash's reading of the raw command line and its
+## quoting, PowerShell's encoded words and quoting, and the request raised
+## from ``load``. The third checks, on any OS, the command line the
+## end-to-end test runs PowerShell with (``tests/powershell_driver.nim``):
+## no script file, so no execution policy can refuse it on Windows.
 ##
 ## The engine runs on the grammar the real ``cliProgram`` macro generated
 ## from a real description; the completers are ordinary procs of this file.
@@ -100,6 +105,35 @@ cliProgram(Fx, "fx"):
   subcmd "ghost", visibility = hidden:
     pos x is string
 
+cliProgram(Cs, "cs"):
+  flagMatching ignoreCase
+  flag output is string, short = 'o', help = "Write here"
+  boolFlag verbose is bool, short = 'v'
+  flag checkPoint is string, help = "A checkpoint"
+
+cliProgram(St, "st"):
+  flagMatching ignoreStyle
+  flag output is string, short = 'o'
+  flag checkPoint is string, help = "A checkpoint"
+
+cliProgram(Colon, "colon"):
+  parsing colonValues
+  flag output is string, short = 'o', values = ["file.txt", "fast"],
+    help = "Write here"
+  boolFlag verbose is bool, short = 'v'
+
+cliProgram(Eq, "eq"):
+  parsing shortEquals
+  flag output is string, short = 'o', values = ["file.txt", "fast"],
+    help = "Write here"
+  boolFlag verbose is bool, short = 'v'
+  flag jobs is int, short = 'j'
+
+cliProgram(Plain, "plain"):
+  flag output is string, short = 'o'
+  boolFlag verbose is bool, short = 'v'
+  flag jobs is int, short = 'j'
+
 proc values(cs: seq[CliCompletion]): seq[string] =
   for c in cs:
     result.add(c.value)
@@ -107,6 +141,24 @@ proc values(cs: seq[CliCompletion]): seq[string] =
 proc at(words: varargs[string]): seq[string] =
   ## The candidates for the last word of ``words``.
   values(Fx.complete(@words))
+
+template checkParserAccepts(prog: typed; words: seq[string];
+                            offered: seq[CliCompletion];
+                            suffix: seq[string] = newSeq[string]()) =
+  ## Each candidate replaces the word under the cursor; the parser accepts
+  ## that command line (a help request counts as accepted).
+  check offered.len > 0
+  for c in offered:
+    var argv = words[0 ..< words.high]
+    argv.add(c.value)
+    argv.add(suffix)
+    try:
+      discard prog.load(argv)
+    except CliHelpRequest:
+      discard
+    except CliUsageError as e:
+      checkpoint(c.value & " -> " & e.msg)
+      check false
 
 suite "test_cs_m5_engine_completes_every_level":
 
@@ -253,6 +305,101 @@ suite "test_cs_m5_engine_completes_every_level":
       @["--mode"]
     check values(Fx.complete(@["build"], cursor = 1)) ==
       values(Fx.complete(@["build", ""]))
+
+suite "test_cs_m5_engine_completes_every_level: completion follows the parser":
+
+  test "flagMatching ignoreCase offers the spellings the parser accepts":
+    check Cs.load(@["--OUTPUT", "a"]).output == "a"
+    check Cs.load(@["-O", "a"]).output == "a"
+    try:
+      discard Cs.load(@["--HELP"])
+      check false
+    except CliHelpRequest:
+      discard
+    let outCs = Cs.complete(@["--OUT"])
+    check values(outCs) == @["--output"]
+    checkParserAccepts(Cs, @["--OUT"], outCs, @["a"])
+    let shortCs = Cs.complete(@["-O"])
+    check values(shortCs) == @["-o"]
+    checkParserAccepts(Cs, @["-O"], shortCs, @["a"])
+    let helpCs = Cs.complete(@["--HELP"])
+    check values(helpCs) == @["--help"]
+    checkParserAccepts(Cs, @["--HELP"], helpCs, newSeq[string]())
+    check values(Cs.complete(@["--check_P"])).len == 0
+    check values(Cs.complete(@["--out"])) == @["--output"]
+
+  test "flagMatching ignoreStyle offers the spellings the parser accepts":
+    check St.load(@["--check_point", "x"]).checkPoint == "x"
+    check St.load(@["--OUTPUT", "a"]).output == "a"
+    let cs = St.complete(@["--check_p"])
+    check values(cs) == @["--checkPoint"]
+    checkParserAccepts(St, @["--check_p"], cs, @["x"])
+    let outCs = St.complete(@["--OUT"])
+    check values(outCs) == @["--output"]
+    checkParserAccepts(St, @["--OUT"], outCs, @["a"])
+
+  test "colonValues completes -o: and a cluster's attached value":
+    check Colon.load(@["-o:file.txt"]).output == "file.txt"
+    check Colon.load(@["-vo:file.txt"]).output == "file.txt"
+    check Colon.load(@["--output:file.txt"]).output == "file.txt"
+    let shortCs = Colon.complete(@["-o:f"])
+    check values(shortCs) == @["-o:file.txt", "-o:fast"]
+    checkParserAccepts(Colon, @["-o:f"], shortCs, newSeq[string]())
+    let clusterCs = Colon.complete(@["-vo:f"])
+    check values(clusterCs) == @["-vo:file.txt", "-vo:fast"]
+    checkParserAccepts(Colon, @["-vo:f"], clusterCs, newSeq[string]())
+    let longCs = Colon.complete(@["--output:f"])
+    check values(longCs) == @["--output:file.txt", "--output:fast"]
+    checkParserAccepts(Colon, @["--output:f"], longCs, newSeq[string]())
+    check values(Colon.complete(@["-o:"])) == @["-o:file.txt", "-o:fast"]
+
+  test "shortEquals completes -o= and a cluster's attached value":
+    check Eq.load(@["-o=file.txt"]).output == "file.txt"
+    check Eq.load(@["-vo=file.txt"]).output == "file.txt"
+    let shortCs = Eq.complete(@["-o=f"])
+    check values(shortCs) == @["-o=file.txt", "-o=fast"]
+    checkParserAccepts(Eq, @["-o=f"], shortCs, newSeq[string]())
+    let clusterCs = Eq.complete(@["-vo=f"])
+    check values(clusterCs) == @["-vo=file.txt", "-vo=fast"]
+    checkParserAccepts(Eq, @["-vo=f"], clusterCs, newSeq[string]())
+    check values(Eq.complete(@["-o="])) == @["-o=file.txt", "-o=fast"]
+
+  test "without colonValues or shortEquals, -o:f and -o=f stay as today":
+    check values(Plain.complete(@["-o:f"])).len == 0
+    check values(Plain.complete(@["-o=f"])).len == 0
+    check values(Plain.complete(@["-of"])).len == 0
+    check values(Plain.complete(@["-vj"])).len == 0
+    # The parser still reads those words: ``-o`` takes the rest as its value.
+    check Plain.load(@["-o:file.txt"]).output == ":file.txt"
+    check Plain.load(@["-o=file.txt"]).output == "=file.txt"
+    check Plain.load(@["-of"]).output == "f"
+
+  test "bash, zsh, fish and PowerShell replace the typed word":
+    const breaks = "\"'><=;|&(:"
+    # Bash splits at ``:`` and ``=``; the reply is the part after the break.
+    check Colon.completionReply(@["bash", breaks, "colon -o:f"]) ==
+      "file.txt\nfast\n"
+    check Colon.completionReply(@["bash", breaks, "colon -vo:f"]) ==
+      "file.txt\nfast\n"
+    check Colon.completionReply(@["bash", breaks, "colon --output:f"]) ==
+      "file.txt\nfast\n"
+    check Eq.completionReply(@["bash", breaks, "eq -o=f"]) ==
+      "file.txt\nfast\n"
+    check Eq.completionReply(@["bash", breaks, "eq -vo=f"]) ==
+      "file.txt\nfast\n"
+    check Cs.completionReply(@["bash", breaks, "cs --OUT"]) == "--output\n"
+    check Cs.completionReply(@["bash", breaks, "cs -O"]) == "-o\n"
+    # The other shells replace the whole word.
+    check Colon.completionReply(@["zsh", "-o:f"]) ==
+      "-o:file.txt\tWrite here\n-o:fast\tWrite here\n"
+    check Colon.completionReply(@["fish", "-vo:f"]) ==
+      "-vo:file.txt\tWrite here\n-vo:fast\tWrite here\n"
+    check Eq.completionReply(@["zsh", "-o=f"]) ==
+      "-o=file.txt\tWrite here\n-o=fast\tWrite here\n"
+    check Cs.completionReply(@["zsh", "--OUT"]) == "--output\tWrite here\n"
+    check Colon.completionReply(@["powershell", ":" & encode("-o:f")]) ==
+      "-o:file.txt\t-o:file.txt\tWrite here\n" &
+      "-o:fast\t-o:fast\tWrite here\n"
 
 suite "test_cs_m5_engine_completes_every_level: the protocol":
 
