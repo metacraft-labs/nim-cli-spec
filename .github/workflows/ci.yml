@@ -1,10 +1,11 @@
 name: CI
 
-# Four jobs, each a local command: `lint` (`just lint`), `test`
-# (`just test`), `e2e` (`just e2e`, the real-shell tests) and `nix-build`
-# (`nix build .#default`). `just build` compiles what `test` and `e2e` run,
-# so it has no job of its own. macOS runs `test` only: one macOS job per
-# run.
+# Five jobs, each a local command: `lint` (`just lint`), `test`
+# (`just test`), `test-nim24` (the same suite with Nim 2.4.4, which the
+# flake's `nim` is not), `e2e` (`just e2e`, the real-shell tests) and
+# `nix-build` (`nix build .#default`). `just build` compiles what `test`
+# and `e2e` run, so it has no job of its own. macOS runs `test` only: one
+# macOS job per run.
 # They run on the mainline `dev` and on pull requests into it; no workflow
 # runs on `agents`, whose gate is the local checks.
 
@@ -125,6 +126,44 @@ jobs:
         with:
           name: test-logs-${{ matrix.slug }}
           path: test.log
+          retention-days: 1
+
+  test-nim24:
+    # The dev shell's `nim` is 2.2. The official 2.4.4 Linux tarball is put
+    # first on PATH inside that shell, so the suite still has the C compiler
+    # and the sibling libraries the shell provides.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: choose-linux
+    name: Test (Nim 2.4)
+    runs-on: ${{ fromJSON(needs.choose-linux.outputs.runs_on) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Dev Environment
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@34504b1dd1d8f5d67dee2c3c24026960e754d591
+        with:
+          env-flavor: nix
+
+      - name: Install Nim 2.4.4
+        shell: bash
+        run: |
+          curl -fsSL -o /tmp/nim-2.4.4-linux_x64.tar.xz \
+            https://nim-lang.org/download/nim-2.4.4-linux_x64.tar.xz
+          tar -xJf /tmp/nim-2.4.4-linux_x64.tar.xz -C /tmp
+
+      - name: Run test with Nim 2.4.4
+        shell: bash
+        run: |
+          dev-exec bash -lc 'export PATH="/tmp/nim-2.4.4/bin:$PATH"; nim --version; just test' \
+            2>&1 | tee test-nim24.log
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-nim24-logs
+          path: test-nim24.log
           retention-days: 1
 
   e2e:

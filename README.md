@@ -90,7 +90,9 @@ Named arguments after a flag: `alias = "<spelling>"` (the exact spelling, for
 example `-o` or `--output=`), `required = true`, `repeated = true` (one
 occurrence per list element), `format = separate | concat | equals` (`-o x`,
 `-ox`, `--flag=x`) and `placement = after | before` (relative to the
-subcommand word). After a positional: `position = <n>`, `repeated = true` and
+subcommand word). A `before` flag of a subcommand may be written in front
+of that subcommand's word as well as after it; an `after` flag is accepted
+only after the word. After a positional: `position = <n>`, `repeated = true` and
 `required = false` (a positional is required unless it says otherwise or has a
 `default`).
 A `boolFlag` takes named arguments in the bare form (`boolFlag verbose,
@@ -1938,6 +1940,7 @@ COMMAND   = {"name", "path", "aliases", "help", "longHelp", "visibility",
 PARAMETER = {"name", "kind": "flag" | "positional", "spellings",
              "negation": string | null, "value": "none" | "required" | "optional",
              "format": "separate" | "equals" | "concat",
+             "placement": "after" | "before" (flags only),
              "valueName", "choices", "list", "separator": string | null,
              "counted", "required", "default": string | null, "env", "help",
              "group": string | null, "visibility", "position" (positionals),

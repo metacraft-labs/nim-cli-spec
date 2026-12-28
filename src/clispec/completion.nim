@@ -13,7 +13,9 @@
 ##   and a lone ``-`` there fills no positional, as in the parser) is
 ##   completed as a flag: every spelling of every flag the command accepts
 ##   (``--<long name>``, ``--no-<long name>`` for a ``negatable`` flag, the
-##   ``alias`` and ``-<short>``) that starts with the word, then ``--help``
+##   ``alias`` and ``-<short>``), and of every ``placement = before`` flag
+##   of a subcommand while that subcommand's word is still expected, that
+##   starts with the word, then ``--help``
 ##   and ``-h`` when they request help (``--help`` alone under ``parsing
 ##   longHelpOnly``), and ``--help-all`` in a program that declares a ``tier
 ##   = secondary`` subcommand. ``--version`` is not offered. A flag that
@@ -399,6 +401,8 @@ proc walkFlag(g: CliGrammar; w: var Walk; word: string) =
       m = cliMatchFlagWord(g, g.commands[call].params, word)
       if m.found:
         enter(g, w, call)
+  if not m.found and g.commands[w.node].children.len > 0:
+    m = cliMatchFlagWord(g, cliChildBeforeFlags(g, w.node), word)
   if cprEqualsTakesNext in g.parseRules and word.startsWith("--") and
       cliValueSeparator(g, word) == word.high:
     w.attachedNext = if m.found and not m.negated and
@@ -608,6 +612,10 @@ proc flagCandidates(g: CliGrammar; w: Walk; typed: string;
     for id in g.commands[call].params:
       if id notin scope:
         scope.add(id)
+  if g.commands[w.node].children.len > 0:
+    for id in cliChildBeforeFlags(g, w.node):
+      if id notin scope:
+        scope.add(id)
   var spelled: seq[string] = @[]
   for id in scope:
     let p = g.params[id]
@@ -649,6 +657,8 @@ proc attachedValueCandidates(g: CliGrammar;
   let call = callScope(g, w.node)
   if call >= 0:
     scopes.add(g.commands[call].params)
+  if g.commands[w.node].children.len > 0:
+    scopes.add(cliChildBeforeFlags(g, w.node))
   for scope in scopes:
     let m = cliMatchFlagWord(g, scope, typed)
     if m.found and m.attached.isSome and not m.negated:

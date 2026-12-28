@@ -8,7 +8,7 @@
 ## ``cliResolve`` on the same generated grammar and asserts the argv index
 ## and the spelling recorded for the value. Nothing is mocked.
 
-import std/[options, paths, unittest]
+import std/[json, options, paths, unittest]
 
 import clispec
 
@@ -244,3 +244,75 @@ suite "test_cs_m3_parser_accepts_declared_forms":
     check r.overridden[idOf("jobs")].len == 1
     check r.overridden[idOf("jobs")][0].argvIndex == 1
     check Fx.load(@["build", "-j1", "--jobs=2", "app"]).build.jobs == 2
+
+cliProgram(Place, "place"):
+  subcmd "build":
+    flag late is string, placement = before
+    flag jobs is int, default = 1
+    pos target is string, default = "all"
+  subcmd "run":
+    flag late is string, placement = before
+    pos script is string, default = "main"
+  subcmd "clean":
+    boolFlag all is bool
+
+suite "placement of a subcommand flag":
+
+  test "placement = before accepts the flag before the subcommand word":
+    let a = Place.load(@["--late", "x", "build", "app"])
+    check a.command == PlaceCommand.build
+    check a.build.late == "x"
+    check a.build.target == "app"
+
+  test "placement = before still accepts the flag after the subcommand word":
+    # Root flags already have placement = before and are accepted on either
+    # side of the word (`--verbose build` and `build --verbose`); `before`
+    # adds the position in front of the word and does not take the default
+    # position away. Canonical argv writes every flag after the word.
+    let a = Place.load(@["build", "--late", "x", "app"])
+    check a.build.late == "x"
+
+  test "placement = after stays unknown before the subcommand word":
+    var failed = false
+    try:
+      discard Place.load(@["--jobs", "8", "build"])
+    except CliUsageError as e:
+      failed = true
+      check e.kind == cekUnknownFlag
+    check failed
+
+  test "two subcommands with the same before flag bind to the chosen one":
+    let b = Place.load(@["--late", "from-build", "build"])
+    check b.command == PlaceCommand.build
+    check b.build.late == "from-build"
+    let r = Place.load(@["--late", "from-run", "run", "go"])
+    check r.command == PlaceCommand.run
+    check r.run.late == "from-run"
+    check r.run.script == "go"
+
+  test "a before flag of one subcommand is unknown for another":
+    var failed = false
+    try:
+      discard Place.load(@["--late", "x", "clean"])
+    except CliUsageError as e:
+      failed = true
+      check e.kind == cekUnknownFlag
+    check failed
+
+  test "completion offers a before flag in front of the subcommand word":
+    var offered: seq[string] = @[]
+    for c in Place.complete(@["--l"]):
+      offered.add(c.value)
+    check "--late" in offered
+
+  test "help JSON records placement":
+    let doc = parseJson(Place.helpJson(["build"]))
+    var saw = false
+    for p in doc["command"]["parameters"]:
+      if p["name"].getStr == "late":
+        saw = true
+        check p["placement"].getStr == "before"
+      if p["name"].getStr == "jobs":
+        check p["placement"].getStr == "after"
+    check saw
+

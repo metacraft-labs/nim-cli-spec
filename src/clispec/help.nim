@@ -170,7 +170,8 @@
 ## "parameters": [PARAMETER...], "commands": [COMMAND...]}`` and
 ## ``PARAMETER`` is ``{"name", "kind" ("flag" | "positional"), "spellings",
 ## "negation" (string or null), "value" ("none" | "required" | "optional"),
-## "format" ("separate" | "equals" | "concat"), "valueName", "choices",
+## "format" ("separate" | "equals" | "concat"), "placement" ("after" |
+## "before", flags only), "valueName", "choices",
 ## "list", "separator" (string or null), "counted", "required", "default"
 ## (string or null), "env", "help", "group" (string or null), "visibility",
 ## "position" (positional only), "declaredIn", "dynamicCompletion",
@@ -1015,6 +1016,9 @@ func paramJson(g: CliGrammar; p: CliGrammarParam): JsonNode =
     of cafSeparate: "separate"
     of cafEquals: "equals"
     of cafConcat: "concat")
+  if p.kind == cpkFlag:
+    result["placement"] = %(if p.placement == capBeforeSubcommand: "before"
+                            else: "after")
   result["valueName"] = %elementTypeName(p.valueName)
   result["choices"] = %p.choices
   result["list"] = %(p.isList or p.repeated)
