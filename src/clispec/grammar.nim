@@ -756,3 +756,20 @@ func cliSameLetter*(mode: CliFlagMatching; a, b: char): bool =
   ## Whether two short-flag letters are the same under ``mode``.
   if mode == cfmExact: a == b
   else: toLowerAscii(a) == toLowerAscii(b)
+
+func dashlessLen(spelling: string): int =
+  var k = 0
+  while k < spelling.len and k < 2 and spelling[k] == '-':
+    inc k
+  spelling.len - k
+
+func cliFlagStartsWithSpelling*(g: CliGrammar; spelling, prefix: string):
+    bool =
+  ## Whether flag ``spelling`` starts with ``prefix`` under the program's
+  ## ``flagMatching``. Under ``exactOneLetterFlags``, a one-letter spelling
+  ## or prefix is compared exactly, as the parser compares those letters.
+  if g.flagMatching != cfmExact and cprExactOneLetterFlags in g.parseRules and
+      (dashlessLen(spelling) == 1 or dashlessLen(prefix) == 1):
+    spelling.startsWith(prefix)
+  else:
+    cliStartsWithSpelling(g.flagMatching, spelling, prefix)
