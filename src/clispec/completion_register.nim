@@ -37,7 +37,9 @@
 ##   a second. A new block goes directly after the file's last line; its
 ##   lines use the file's line ending (CRLF when the first line ends with
 ##   one). Removing it removes those lines and nothing else, and deletes the
-##   file only when nothing is left in it. A file holding the block twice,
+##   file only when nothing is left in it, unless the file was reached
+##   through a link: then it is left empty, so the person's link keeps its
+##   target. A file holding the block twice,
 ##   or a block without its closing line, is refused rather than guessed at.
 ## * **Atomic.** A file is replaced by writing a temporary file in the same
 ##   directory, flushing it to disk, and renaming it over the target, so a
@@ -48,9 +50,10 @@
 ##   not lost, and a completion script is refused, since the file judged to
 ##   be clispec's is no longer the one there. Just before a file is
 ##   replaced or removed, its name is checked again to hold the file that
-##   was read. The temporary file gets the target's permission bits before
-##   any byte is written to it, so a private rc file's text is never
-##   readable by others, even briefly.
+##   was read. The temporary file is open to the writer alone (``0600``)
+##   until its bytes are written and synced, so a private rc file's text is
+##   never readable by others, even briefly; it then gets the target's
+##   group and, last, its permission bits, and is synced again.
 ## * **Never through a file another tool owns.** An rc file that is a
 ##   symlink is written through to the file at the end of its chain of
 ##   links (every link resolved, so no link in the chain is replaced by a
@@ -65,7 +68,27 @@
 ##   write and removal of it goes through directory descriptors opened
 ##   without following a link (POSIX): a path is checked again just before
 ##   it is used, and refused when it no longer leads to the checked file;
-##   the temporary file is always a new file (``HeldFile``).
+##   the temporary file is always a new file (``HeldFile``). A new file is
+##   renamed exclusively; where the file system has no exclusive rename a
+##   re-checked plain rename takes its place, and one that is refused
+##   (``EPERM``) stops the write.
+## * **Only in a directory closed to other accounts** (POSIX). The directory
+##   written in, or its deepest existing directory while it is still to be
+##   made, judged when it is written, must not be writable by every account
+##   (sticky or not), must carry no ACL entry that may let another account
+##   change it, and may be writable by its group only when that group is the
+##   writer's private one: its primary group, with no other member and no
+##   other account's primary group, on a system whose ``/etc/nsswitch.conf``
+##   takes accounts and groups from ``files`` and ``systemd`` alone
+##   (``dirOpenness``). That is decided from a listing of every account and
+##   every group line (``listAccounts``), taken under this module's lock and
+##   used only when both listings ended without an error and hold the
+##   writer's own account (``groupIsPrivate``). The lock orders this
+##   module's own lookups; a lookup another library in the same process
+##   makes at the same moment is outside it. The trusted-link rule shares
+##   that judgement: a writer that is not root also follows a link in a
+##   directory of its own private group. Each refusal names the directory
+##   and the remedy.
 ## * **PowerShell profiles keep their encoding** (as reprobuild's generated
 ##   MSI does): ASCII stays without a byte-order mark while it stays ASCII;
 ##   UTF-8 and UTF-16 (either byte order) with a byte-order mark keep it; a
@@ -95,7 +118,7 @@ import std/sysrand
 when defined(windows):
   import std/[winlean, widestrs]
 else:
-  import std/posix
+  import std/[locks, posix]
 
 import ./[completion, completion_scripts, completion_install]
 
@@ -439,9 +462,10 @@ proc cliCompletionRegistration*(program: string; scope: CliInstallScope;
 # * the file is read with ``openat(O_NOFOLLOW)``; a link where the file was
 #   is refused;
 # * a new version goes to a temporary file created
-#   ``O_CREAT|O_EXCL|O_NOFOLLOW`` in the same directory descriptor, with its
-#   final mode from the start (``fchmod`` again after the umask), synced and
-#   ``renameat``ed over the file; it is removed on every failure;
+#   ``O_CREAT|O_EXCL|O_NOFOLLOW`` and ``0600`` in the same directory
+#   descriptor, written and synced, then given the file's group and, last,
+#   its final mode (``fchmod``), synced again and ``renameat``ed over the
+#   file; it is removed on every failure;
 # * a removal is an ``unlinkat`` there.
 #
 # ``openat(2)``, ``renameat(2)``, ``unlinkat(2)``:
@@ -460,14 +484,16 @@ type
     missing: seq[string]  ## the directories below ``anchor`` to create
     dev, ino: uint64      ## ``anchor``'s identity (POSIX)
     uid: int              ## ``anchor``'s owner (POSIX; -1 on Windows)
+    followedLinks: int    ## links followed from ``asked`` to ``path``
 
   HeldState = object
     ## The held file as one look found it: absent, or a regular file with
     ## this identity (device and inode; on Windows the volume serial number
-    ## and the file index) and owner (POSIX; -1 on Windows).
+    ## and the file index), owner and group (POSIX; -1 on Windows).
     exists: bool
     dev, ino: uint64
-    uid: int
+    uid, gid: int
+    mode: int     ## permission bits (POSIX; -1 on Windows)
 
 func sameFile(a, b: HeldState): bool =
   ## Whether two looks found the same thing: both nothing, or the same file.
@@ -520,11 +546,19 @@ func linkDecision(writer: int; isLink: bool; linkOwner, dirOwner: int;
   else:
     ldAccept
 
-func dirModeTrusted(gid, mode: int): bool =
+func dirModeTrusted(gid, mode: int; hasAcl = false;
+                    aclGrantsModify = false): bool =
   ## Whether a directory's mode lets no account but its owner and root
-  ## change its entries: not world-writable, and group-writable only for
-  ## root's group (gid 0).
-  (mode and 0o002) == 0 and ((mode and 0o020) == 0 or gid == 0)
+  ## change its entries: not world-writable, group-writable only for root's
+  ## group (gid 0) and only when no Linux ACL widens it (with one the group
+  ## bits are the mask of the named entries, so any group-write bit admits
+  ## an unknown writer), and no macOS ACL entry granting a modifying right
+  ## (``aclGrantsModify``).
+  if (mode and 0o002) != 0 or aclGrantsModify:
+    return false
+  if (mode and 0o020) != 0 and (gid != 0 or hasAcl):
+    return false
+  true
 
 when not defined(windows):
   var
@@ -565,6 +599,301 @@ when not defined(windows):
         return
       size = size * 2
 
+  # The ACL of a directory, as reprobuild's ``nofollow_write`` reads it:
+  # on Linux whether it carries a POSIX.1e access ACL (``acl(5)``: its group
+  # bits are then the mask of the named entries), on macOS whether its
+  # extended ACL (``acl(3)``) holds an allow entry granting a right that
+  # changes the directory's entries or who controls it.
+  when defined(linux):
+    proc c_fgetxattr(fd: cint; name: cstring; value: pointer;
+                     size: csize_t): int
+      {.importc: "fgetxattr", header: "<sys/xattr.h>".}
+    proc hasAccessAcl(fd: cint): bool =
+      ## An ACL that cannot be read counts as one: only "no such attribute"
+      ## (``ENODATA``) or "no ACLs here" (``ENOTSUP``, ``EOPNOTSUPP``) mean
+      ## none.
+      if c_fgetxattr(fd, "system.posix_acl_access", nil, 0) >= 0:
+        return true
+      let err = osLastError()
+      err != OSErrorCode(ENODATA) and err != OSErrorCode(ENOTSUP) and
+        err != OSErrorCode(EOPNOTSUPP)
+    proc aclGrantsModify(fd: cint): bool = false
+  elif defined(macosx):
+    type AclT = pointer
+    var
+      aclTypeExtended {.importc: "ACL_TYPE_EXTENDED",
+                        header: "<sys/acl.h>".}: cint
+      aclFirstEntry {.importc: "ACL_FIRST_ENTRY", header: "<sys/acl.h>".}: cint
+      aclNextEntry {.importc: "ACL_NEXT_ENTRY", header: "<sys/acl.h>".}: cint
+      aclExtendedAllow {.importc: "ACL_EXTENDED_ALLOW",
+                         header: "<sys/acl.h>".}: cint
+      aclAddFile {.importc: "ACL_ADD_FILE", header: "<sys/acl.h>".}: cint
+      aclAddSubdirectory {.importc: "ACL_ADD_SUBDIRECTORY",
+                           header: "<sys/acl.h>".}: cint
+      aclDeleteChild {.importc: "ACL_DELETE_CHILD",
+                       header: "<sys/acl.h>".}: cint
+      aclDelete {.importc: "ACL_DELETE", header: "<sys/acl.h>".}: cint
+      aclWriteSecurity {.importc: "ACL_WRITE_SECURITY",
+                         header: "<sys/acl.h>".}: cint
+      aclChangeOwner {.importc: "ACL_CHANGE_OWNER",
+                       header: "<sys/acl.h>".}: cint
+    proc c_acl_get_fd_np(fd: cint; kind: cint): AclT
+      {.importc: "acl_get_fd_np", header: "<sys/acl.h>".}
+    proc c_acl_get_entry(acl: AclT; entryId: cint; entry: ptr pointer): cint
+      {.importc: "acl_get_entry", header: "<sys/acl.h>".}
+    proc c_acl_get_tag_type(entry: pointer; tag: ptr cint): cint
+      {.importc: "acl_get_tag_type", header: "<sys/acl.h>".}
+    proc c_acl_get_permset(entry: pointer; permset: ptr pointer): cint
+      {.importc: "acl_get_permset", header: "<sys/acl.h>".}
+    proc c_acl_get_perm_np(permset: pointer; perm: cint): cint
+      {.importc: "acl_get_perm_np", header: "<sys/acl.h>".}
+    proc c_acl_free(obj: pointer): cint
+      {.importc: "acl_free", header: "<sys/acl.h>".}
+    proc hasAccessAcl(fd: cint): bool = false
+    proc aclGrantsModify(fd: cint): bool =
+      ## An allow entry granting ``add_file``, ``add_subdirectory``,
+      ## ``delete_child``, ``delete``, ``writesecurity`` or ``chown``; its
+      ## principal is not resolved, and deny entries grant nothing. An ACL
+      ## that cannot be read counts as granting: only ``ENOENT`` from
+      ## ``acl_get_fd_np`` means none, and an entry whose tag or rights
+      ## cannot be read grants.
+      let acl = c_acl_get_fd_np(fd, aclTypeExtended)
+      if acl == nil:
+        return osLastError() != OSErrorCode(ENOENT)
+      defer: discard c_acl_free(acl)
+      var entry: pointer
+      var which = aclFirstEntry
+      while c_acl_get_entry(acl, which, addr entry) == 0:
+        which = aclNextEntry
+        var tag: cint
+        if c_acl_get_tag_type(entry, addr tag) != 0:
+          return true                  # unreadable: assume the worst
+        if tag != aclExtendedAllow:
+          continue
+        var perms: pointer
+        if c_acl_get_permset(entry, addr perms) != 0:
+          return true                  # unreadable: assume the worst
+        for perm in [aclAddFile, aclAddSubdirectory, aclDeleteChild,
+                     aclDelete, aclWriteSecurity, aclChangeOwner]:
+          if c_acl_get_perm_np(perms, perm) != 0:
+            return true                # set, or unreadable (-1)
+      # No more entries is ``EINVAL``; anything else left some unread.
+      osLastError() != OSErrorCode(EINVAL)
+  else:
+    proc hasAccessAcl(fd: cint): bool = false
+    proc aclGrantsModify(fd: cint): bool = false
+
+  proc dirAcl(dirfd: cint): tuple[acl, grants, readable: bool] =
+    ## The ACL of the directory open at ``dirfd``, read through a
+    ## descriptor opened for reading: whether it carries a Linux access ACL
+    ## and whether a macOS entry grants a modifying right. A directory that
+    ## cannot be opened so counts as having one: on Linux the mode bits
+    ## bound a POSIX ACL, and ``acl = true`` distrusts a group-write bit;
+    ## only on macOS does ``aclGrantsModify`` read anything beyond the mode,
+    ## so only there does an unreadable directory count as granting.
+    ## ``readable`` tells the two apart.
+    result = (true, defined(macosx), false)
+    let rfd = r_openat(dirfd, ".", O_RDONLY or rDirectory or rCloExec, Mode(0))
+    if rfd >= 0:
+      result = (hasAccessAcl(rfd), aclGrantsModify(rfd), true)
+      discard posix.close(rfd)
+
+  var accountsLock: Lock
+    ## Held around every lookup of accounts and groups in the C library
+    ## (``getpwent(3)``, ``getgrent(3)``, ``getgrgid(3)``): their listings
+    ## share one cursor and their answers one buffer per process, so two
+    ## threads of this module never interleave them.
+  initLock(accountsLock)
+
+  proc groupName(gid: int): string =
+    ## The group's name and number for a message, or its number alone when
+    ## it has no name.
+    withLock accountsLock:
+      let g = getgrgid(Gid(gid))
+      result =
+        if g == nil or g.gr_name == nil: "gid " & $gid
+        else: $g.gr_name & " (gid " & $gid & ")"
+
+  const nsswitchConf = "/etc/nsswitch.conf"
+    ## The name service switch's configuration (nsswitch.conf(5)).
+
+  func nsswitchListsLocalOnly(conf: string): bool =
+    ## Whether the nsswitch.conf(5) text ``conf`` takes accounts
+    ## (``passwd:``) and groups (``group:``) from no source but ``files``
+    ## and ``systemd``, whose entries can all be listed (``getpwent``): then
+    ## an account ``privateGroup`` did not list does not exist. Any other
+    ## source (``sss``, ``ldap``, ``winbind``, ``nis``, ``compat``, ...) may
+    ## hold accounts no listing shows, and so may a missing line (its
+    ## default is the C library's). An ``initgroups:`` line, when there is
+    ## one, says where an account's supplementary groups come from instead
+    ## of ``group:`` (glibc's ``initgroups(3)`` and ``getgrouplist(3)``), so
+    ## its sources must be local too; without one nothing changes. An action
+    ## in brackets (``[NOTFOUND=return]``, ``[success=merge]``) names no
+    ## source and is skipped; a bracket left open, closed without being
+    ## opened, or opened inside another makes the line malformed, and
+    ## refused. A ``#`` starts a comment.
+    var seenPasswd, seenGroup = false
+    for raw in conf.splitLines():
+      var line = raw
+      let hash = line.find('#')
+      if hash >= 0:
+        line.setLen(hash)
+      let colon = line.find(':')
+      if colon < 0:
+        continue
+      let key = line[0 ..< colon].strip().toLowerAscii()
+      if key != "passwd" and key != "group" and key != "initgroups":
+        continue
+      var sources = ""
+      var inBracket = false
+      for c in line[colon + 1 .. ^1]:
+        if c == '[':
+          if inBracket:
+            return false
+          inBracket = true
+        elif c == ']':
+          if not inBracket:
+            return false
+          inBracket = false
+        elif not inBracket:
+          sources.add(c)
+      if inBracket:
+        return false
+      let named = sources.splitWhitespace()
+      if named.len == 0:
+        return false
+      for source in named:
+        if source != "files" and source != "systemd":
+          return false
+      if key == "passwd": seenPasswd = true
+      elif key == "group": seenGroup = true
+    seenPasswd and seenGroup
+
+  type
+    AccountEntry = tuple[name: string; uid, gid: int]
+      ## One account as the C library lists it (``getpwent(3)``).
+    GroupEntry = tuple[name: string; gid: int; members: seq[string]]
+      ## One group line as the C library lists it (``getgrent(3)``). A gid
+      ## may have more than one line, and every line counts.
+    AccountListing = object
+      ## Every account and every group line, copied out of the C library's
+      ## listings. ``complete`` only when both reached their end without an
+      ## error.
+      complete: bool
+      accounts: seq[AccountEntry]
+      groups: seq[GroupEntry]
+    AccountLister = proc (): AccountListing {.gcsafe.}
+      ## Where ``privateGroup`` takes its listing from (a test passes its
+      ## own).
+
+  proc listAccounts(): AccountListing {.gcsafe.} =
+    ## Every account and group line the C library lists, copied out under
+    ## ``accountsLock``. A listing that ends with an error (``errno`` other
+    ## than 0 or ``ENOENT`` when the entry is NULL, getpwent(3)) is not
+    ## complete.
+    withLock accountsLock:
+      result.complete = true
+      setpwent()
+      while true:
+        errno = 0
+        let p = getpwent()
+        if p == nil:
+          if errno != 0 and errno != ENOENT:
+            result.complete = false
+          break
+        result.accounts.add(((if p.pw_name == nil: "" else: $p.pw_name),
+          int(p.pw_uid), int(p.pw_gid)))
+      endpwent()
+      setgrent()
+      while true:
+        errno = 0
+        let g = getgrent()
+        if g == nil:
+          if errno != 0 and errno != ENOENT:
+            result.complete = false
+          break
+        var members: seq[string]
+        if g.gr_mem != nil:
+          var k = 0
+          while g.gr_mem[k] != nil:
+            members.add($g.gr_mem[k])
+            inc k
+        result.groups.add(((if g.gr_name == nil: "" else: $g.gr_name),
+          int(g.gr_gid), members))
+      endgrent()
+
+  func groupIsPrivate(gid, uid: int; listing: AccountListing): bool =
+    ## Whether ``gid`` is the private group of the account ``uid`` in
+    ## ``listing``: the listing is complete and holds that account, with
+    ## ``gid`` as its primary group; no other account has ``gid`` as its
+    ## primary group; and at least one group line has ``gid``, while no line
+    ## with ``gid`` lists a member but that account (under any of its
+    ## names). A gid's every line counts, since ``initgroups(3)`` reads them
+    ## all. Pure, so both answers are tested over listings a test builds.
+    if not listing.complete:
+      return false
+    var mine: seq[string]
+    var primary = false
+    for a in listing.accounts:
+      if a.uid == uid:
+        mine.add(a.name)
+        if a.gid == gid:
+          primary = true
+      elif a.gid == gid:
+        return false
+    if not primary:
+      return false
+    var lined = false
+    for g in listing.groups:
+      if g.gid == gid:
+        lined = true
+        for m in g.members:
+          if m notin mine:
+            return false
+    lined
+
+  proc privateGroup(gid: int; nsswitch = nsswitchConf;
+                    listing: AccountLister = listAccounts): bool =
+    ## Whether ``gid`` is this account's own primary group and no other
+    ## account can use it (a user-private group, as Debian and Fedora make
+    ## one for every user): every account and group can be listed
+    ## (``nsswitchListsLocalOnly`` over the file ``nsswitch``, by default the
+    ## system's), and the listing (``listing``, by default ``listAccounts``)
+    ## shows it as this account's alone (``groupIsPrivate``). Anything that
+    ## cannot be read counts as not private: on macOS, which has no
+    ## nsswitch.conf, no group is.
+    let conf = try: readFile(nsswitch) except CatchableError: ""
+    if not nsswitchListsLocalOnly(conf):
+      return false
+    groupIsPrivate(gid, int(geteuid()), listing())
+
+  type DirOpenness = enum
+    ## How a directory is open to accounts other than its owner (and root).
+    doClosed           ## to none of them
+    doOpenToEveryone   ## every account may write it
+    doAclUnreadable    ## it cannot be read, so its ACL cannot be checked
+    doAcl              ## an ACL entry may let another account change it
+    doOpenToGroup      ## a group another account can use may write it
+
+  proc dirOpenness(dirfd: cint; st: Stat): DirOpenness =
+    ## How the directory open at ``dirfd`` (its ``fstat`` ``st``) is open to
+    ## other accounts: the one judgement the directory rule
+    ## (``requireClosedDir``) and the link rule (``linkJudged``) share.
+    ## Writable by every account, sticky or not; an ACL entry that may let
+    ## another account change it (``dirAcl``: on Linux the group bits are
+    ## then the mask of the named entries, so a group-write bit counts);
+    ## writable by its group, unless that group is this account's private
+    ## group (``privateGroup``).
+    let mode = int(st.st_mode) and 0o7777
+    if (mode and 0o002) != 0:
+      return doOpenToEveryone
+    let (acl, grants, readable) = dirAcl(dirfd)
+    if grants or (acl and (mode and 0o020) != 0):
+      return (if readable: doAcl else: doAclUnreadable)
+    if (mode and 0o020) != 0 and not privateGroup(int(st.st_gid)):
+      return doOpenToGroup
+    doClosed
+
   proc linkJudged(dirfd: cint; dirIsRoot: bool; link: Stat): LinkDecision =
     ## Whether the link whose ``lstat`` is ``link``, in the directory open at
     ## ``dirfd``, may be followed: ``linkDecision`` over that directory's
@@ -573,8 +902,20 @@ when not defined(windows):
     var d: Stat
     if fstat(dirfd, d) != 0:
       return ldRefuseDirOpen
-    let modeOk = dirModeTrusted(int(d.st_gid), int(d.st_mode))
-    linkDecision(int(geteuid()), S_ISLNK(link.st_mode), int(link.st_uid),
+    # The directory's ACL (``dirAcl``). On Linux a directory this writer may
+    # search but not read (``0711`` /home, seen by anyone but its owner)
+    # must still pass, as the O_PATH walk lets it.
+    let (acl, grants, _) = dirAcl(dirfd)
+    let euid = int(geteuid())
+    # The link rule's own judgement of the mode (``dirModeTrusted``: no
+    # other account, and no group but root's, may write it), and for a
+    # writer that is not root the directory rule's (``dirOpenness``), which
+    # also takes a directory of the writer's own private group as closed:
+    # only the writer can change a link there. Root never follows a link in
+    # a directory a group other than root's may write.
+    let modeOk = dirModeTrusted(int(d.st_gid), int(d.st_mode), acl, grants) or
+      (euid != 0 and dirOpenness(dirfd, d) == doClosed)
+    linkDecision(euid, S_ISLNK(link.st_mode), int(link.st_uid),
       int(d.st_uid), dirIsRoot, modeOk, (int(d.st_mode) and 0o1000) != 0)
 
   proc refuseLink(asked, dir, link: string; dirfd: cint; linkOwner: int;
@@ -610,7 +951,8 @@ when not defined(windows):
       reason & "; only links no account but root and this one (uid " &
       $euid & ") could have put there are followed; nothing written")
 
-  proc resolveTrusted(path, asked: string): string =
+  proc resolveTrustedHeld(path, asked: string; dirSt: var Stat;
+                          held: var bool): string =
     ## ``path`` (absolute) with every link on it followed as the kernel
     ## follows it, one component at a time from ``/``, each step taken from
     ## the descriptor of the directory before it (``openat`` without
@@ -619,7 +961,10 @@ when not defined(windows):
     ## Each link is judged first (``linkJudged``); one that is not trusted
     ## is refused. A component that does not exist ends the resolution, and
     ## the rest is kept as written. At most 40 links (Linux's own limit,
-    ## path_resolution(7)).
+    ## path_resolution(7)). When the walk ends at a directory it holds
+    ## open, ``held`` is set and ``dirSt`` is that descriptor's ``fstat``: the
+    ## identity of the directory judged, never of a second lookup by name.
+    held = false
     var todo = path.split('/')
     var stack: seq[tuple[fd: cint; path: string]]
     let rootFd = posix.open("/", O_RDONLY or rDirectory or rCloExec)
@@ -686,7 +1031,16 @@ when not defined(windows):
         discard posix.close(fd)
         raise newException(CliRegisterError, asked & ": " & next & " changed while it was checked; nothing written")
       stack.add((fd, next))
+    if fstat(stack[^1].fd, dirSt) != 0:
+      raiseOSError(osLastError(), stack[^1].path)
+    held = true
     stack[^1].path
+
+  proc resolveTrusted(path, asked: string): string =
+    ## ``resolveTrustedHeld`` when only the path is needed.
+    var st: Stat
+    var held: bool
+    resolveTrustedHeld(path, asked, st, held)
 
   proc resolveLinkTarget(dir, raw, asked: string): string =
     ## Where the link in the resolved directory ``dir`` with the target
@@ -739,10 +1093,14 @@ when not defined(windows):
       refuseLink(asked, dir, dir / name, fd, int(st.st_uid), why)
     resolveLinkTarget(dir, raw, asked)
 
-proc holdFile(writePath, asked: string): HeldFile =
+proc holdFile(writePath, asked: string;
+              afterAnchorWalk: proc (anchor: string) {.gcsafe.} = nil):
+              HeldFile =
   ## ``writePath`` (``rcWritePath``'s answer, or a path that is no link)
   ## held as described above. Raises ``CliRegisterError`` when no directory
-  ## of it exists or one on its way is not a directory.
+  ## of it exists or one on its way is not a directory. ``afterAnchorWalk``,
+  ## when given, runs once the anchor has been walked and judged: a test
+  ## changes the directory at that moment.
   result.asked = asked
   var probe = parentDir(absolutePath(writePath))
   while not dirExists(probe):
@@ -757,21 +1115,26 @@ proc holdFile(writePath, asked: string): HeldFile =
     probe = parent
   when defined(windows):
     result.anchor = try: expandFilename(probe) except OSError: probe
+    result.uid = -1
   else:
-    # Every link on the way judged (``linkJudged``), not only followed.
-    result.anchor = resolveTrusted(absolutePath(probe), asked)
+    # Every link on the way judged (``linkJudged``), not only followed; the
+    # anchor's identity is the one the walk held open, never a second
+    # lookup by name.
+    var anchorSt: Stat
+    var held: bool
+    result.anchor = resolveTrustedHeld(absolutePath(probe), asked, anchorSt,
+      held)
+    if not held:
+      raise newException(CliRegisterError, asked & ": " & probe &
+        " changed while it was checked; nothing written")
+    result.dev = uint64(anchorSt.st_dev)
+    result.ino = uint64(anchorSt.st_ino)
+    result.uid = int(anchorSt.st_uid)
+  if afterAnchorWalk != nil:
+    afterAnchorWalk(result.anchor)
   var dir = result.anchor
   for part in result.missing: dir = dir / part
   result.path = dir / extractFilename(writePath)
-  when not defined(windows):
-    var st: Stat
-    if stat(result.anchor.cstring, st) != 0:
-      raiseOSError(osLastError(), result.anchor)
-    result.dev = uint64(st.st_dev)
-    result.ino = uint64(st.st_ino)
-    result.uid = int(st.st_uid)
-  else:
-    result.uid = -1
 
 const tempNames = 8
   ## How many random temporary names a write tries before it refuses.
@@ -923,7 +1286,8 @@ when not defined(windows):
     if not S_ISREG(st.st_mode):
       h.moved(h.path)
     (int(st.st_mode) and 0o7777, HeldState(exists: true,
-      dev: uint64(st.st_dev), ino: uint64(st.st_ino), uid: int(st.st_uid)))
+      dev: uint64(st.st_dev), ino: uint64(st.st_ino), uid: int(st.st_uid),
+      gid: int(st.st_gid), mode: int(st.st_mode) and 0o7777))
 
   proc readIn(h: HeldFile; dirfd: cint):
       tuple[content: string; state: HeldState] =
@@ -945,7 +1309,8 @@ when not defined(windows):
     if not S_ISREG(st.st_mode):
       h.moved(h.path)
     result.state = HeldState(exists: true, dev: uint64(st.st_dev),
-      ino: uint64(st.st_ino), uid: int(st.st_uid))
+      ino: uint64(st.st_ino), uid: int(st.st_uid), gid: int(st.st_gid),
+      mode: int(st.st_mode) and 0o7777)
     var buf = newString(65536)
     while true:
       let n = posix.read(fd, addr buf[0], buf.len)
@@ -982,23 +1347,29 @@ when not defined(windows):
       OSErrorCode(EINVAL)
 
   proc noExclusiveRename(err: OSErrorCode): bool =
-    ## Whether the exclusive rename is not available here (rather than
-    ## refused): an old kernel or file system (``EINVAL``, ``ENOSYS``,
-    ## ``ENOTSUP``, ``EOPNOTSUPP``), or a sandbox that blocks ``renameat2``
-    ## (``EPERM``). The plain rename that follows decides a real refusal.
+    ## Whether the exclusive rename is not available here: an old kernel or
+    ## file system (``EINVAL``, ``ENOSYS``, ``ENOTSUP``, ``EOPNOTSUPP``). A
+    ## plain rename, after the re-check, then takes its place. ``EPERM`` is
+    ## not one of them: the rename was refused, and so is the write.
     err == OSErrorCode(EINVAL) or err == OSErrorCode(ENOSYS) or
-      err == OSErrorCode(ENOTSUP) or err == OSErrorCode(EOPNOTSUPP) or
-      err == OSErrorCode(EPERM)
+      err == OSErrorCode(ENOTSUP) or err == OSErrorCode(EOPNOTSUPP)
+
+  type RenameExclusive =
+    proc (dirfd: cint; src, dst: string): OSErrorCode {.nimcall, gcsafe.}
+      ## An exclusive rename in one directory; ``OSErrorCode(0)`` on success.
 
   proc renameIntoPlace(h: HeldFile; dirfd: cint; tmp: string;
-                       expected: HeldState) =
+                       expected: HeldState;
+                       renameExclusive: RenameExclusive = renameNoReplaceAt) =
     ## Renames ``tmp`` over the held file in ``dirfd``, after checking
     ## again, just before the rename (``fstatat(AT_SYMLINK_NOFOLLOW)``),
     ## that its name holds ``expected``: the same regular file, or nothing.
     ## A new file is renamed exclusively (``RENAME_NOREPLACE`` /
     ## ``RENAME_EXCL``); where that is not available (``noExclusiveRename``)
-    ## a plain rename follows the re-check. Raises ``CliRegisterError`` when
-    ## the name changed; the caller removes ``tmp``.
+    ## a plain rename follows the re-check; one that is refused (``EPERM``)
+    ## refuses the write. Raises ``CliRegisterError`` when the name changed;
+    ## the caller removes ``tmp``. ``renameExclusive`` is the exclusive
+    ## rename (a test passes its own).
     let leaf = extractFilename(h.path)
     var st: Stat
     let found = c_fstatat(dirfd, leaf.cstring, st, atSymlinkNoFollow) == 0
@@ -1012,11 +1383,15 @@ when not defined(windows):
     else:
       if found:
         h.moved(h.path)
-      let err = renameNoReplaceAt(dirfd, tmp, leaf)
+      let err = renameExclusive(dirfd, tmp, leaf)
       if err == OSErrorCode(0):
         return
       if err == OSErrorCode(EEXIST):
         h.moved(h.path)
+      if err == OSErrorCode(EPERM):
+        raise newException(CliRegisterError, h.asked &
+          ": the exclusive rename into " & parentDir(h.path) &
+          " was not permitted (EPERM); nothing written")
       if not noExclusiveRename(err):
         raiseOSError(err, h.path)
     if c_renameat(dirfd, tmp.cstring, dirfd, leaf.cstring) != 0:
@@ -1040,6 +1415,43 @@ when not defined(windows):
       " is owned by uid " & $owner & ", and this process runs as uid " &
       $euid & "; " & wayOut & "; nothing written")
 
+  proc requireWritable(h: HeldFile; state: HeldState) =
+    ## The check refused a read-only file; one made read-only since is
+    ## refused here, on the file just before it is replaced.
+    if state.exists and (state.mode and 0o200) == 0:
+      raise newException(CliRegisterError, h.asked & ": " & h.path &
+        " is read-only; make it writable, or edit the file it is generated " &
+        "from instead; nothing written")
+
+  proc requireClosedDir(h: HeldFile; dir: string; dirfd: cint; st: Stat) =
+    ## The directory written in (open at ``dirfd``, its ``fstat`` ``st``) is
+    ## closed to other accounts (``dirOpenness``); each way it is open is
+    ## refused with its remedy.
+    let mode = int(st.st_mode) and 0o7777
+    let gid = int(st.st_gid)
+    let bits = toOct(mode, 4)
+    case dirOpenness(dirfd, st)
+    of doClosed:
+      discard
+    of doOpenToEveryone:
+      raise newException(CliRegisterError, h.asked & ": " & dir &
+        " may be written by every account (mode " & bits & "); close it " &
+        "(chmod o-w " & dir & "), then run this again; nothing written")
+    of doAclUnreadable:
+      raise newException(CliRegisterError, h.asked & ": " & dir &
+        " cannot be read, so its ACL cannot be checked (mode " & bits &
+        "); give it read permission (chmod u+r " & dir & "), then run " &
+        "this again; nothing written")
+    of doAcl:
+      raise newException(CliRegisterError, h.asked & ": " & dir &
+        " carries an ACL that may let another account change it; remove " &
+        "the entry, then run this again; nothing written")
+    of doOpenToGroup:
+      raise newException(CliRegisterError, h.asked & ": " & dir &
+        " may be written by the group " & groupName(gid) & " (mode " & bits &
+        "), which cannot be confirmed as this account's alone; close it " &
+        "(chmod g-w " & dir & "), then run this again; nothing written")
+
   proc requireOwner(h: HeldFile; state: HeldState; dirfd: cint = -1) =
     ## The writer runs as the owner of the file's directory (``dirfd``, or
     ## the anchor when the directory does not exist yet) and of the file it
@@ -1048,14 +1460,19 @@ when not defined(windows):
     ## this guards against (that account can change the directory's entries
     ## during the write); the rename would also make the writer the owner.
     let euid = int(geteuid())
-    var dirOwner = h.uid
-    var dirPath = h.anchor
-    if dirfd >= 0:
-      var st: Stat
-      if fstat(dirfd, st) != 0:
-        raiseOSError(osLastError(), parentDir(h.path))
-      dirOwner = int(st.st_uid)
-      dirPath = parentDir(h.path)
+    # The directory judged: the file's own, or, while that does not exist
+    # yet, the anchor, opened again (``openDirNoFollow`` checks it is the
+    # one ``holdFile`` judged) and judged as it is now.
+    let fd =
+      if dirfd >= 0: dirfd
+      else: openDirNoFollow(h, anchorIsFinal = h.missing.len == 0)
+    defer:
+      if dirfd < 0: discard posix.close(fd)
+    var st: Stat
+    if fstat(fd, st) != 0:
+      raiseOSError(osLastError(), parentDir(h.path))
+    let dirOwner = int(st.st_uid)
+    let dirPath = if dirfd >= 0: parentDir(h.path) else: h.anchor
     # A file left by another account in a directory one of them owns: the
     # two rules would point at each other, so the way out is by hand.
     if state.exists and state.uid != dirOwner and
@@ -1068,6 +1485,7 @@ when not defined(windows):
       refuseOwner(h, dirPath, dirOwner)
     if state.exists and state.uid != euid:
       refuseOwner(h, h.path, state.uid)
+    requireClosedDir(h, dirPath, fd, st)
 
   proc syncDir(h: HeldFile; dirfd: cint) =
     ## ``fsync`` of the file's directory, so a rename or removal survives a
@@ -1082,19 +1500,40 @@ when not defined(windows):
           OSErrorCode(ENOTSUP), OSErrorCode(EOPNOTSUPP)]:
         raiseOSError(err, parentDir(h.path))
 
-  proc createTemp(h: HeldFile; dirfd: cint; mode: int;
+  proc keepGroup(h: HeldFile; fd: cint; tmp: string; gid: int) =
+    ## Gives the temporary file open at ``fd`` the group ``gid`` of the file
+    ## it replaces: before its mode (a ``chown`` clears the set-id bits),
+    ## and only where it differs, so a file system that refuses every
+    ## ``chown`` still takes a write that keeps the group. A group this
+    ## account cannot give is refused, naming it; it is never dropped.
+    var st: Stat
+    if fstat(fd, st) != 0:
+      raiseOSError(osLastError(), parentDir(h.path) / tmp)
+    if int(st.st_gid) == gid:
+      return
+    if fchown(fd, Uid(-1), Gid(gid)) != 0:
+      let err = osLastError()
+      # EPERM: a group this account is not in; EINVAL: a group with no
+      # number in this user namespace (it shows as the overflow gid).
+      if err == OSErrorCode(EPERM) or err == OSErrorCode(EINVAL):
+        raise newException(CliRegisterError, h.asked & ": " & h.path &
+          " belongs to the group " & groupName(gid) & ", which this " &
+          "account cannot give the new file; nothing written")
+      raiseOSError(err, parentDir(h.path) / tmp)
+
+  proc createTemp(h: HeldFile; dirfd: cint;
                   suffix: proc (): string = randomTempSuffix):
                   tuple[fd: cint; name: string] =
     ## A new temporary file beside the held file (``tempName``), created
-    ## ``O_CREAT|O_EXCL|O_NOFOLLOW`` with ``mode`` (``0666`` and the umask
-    ## when ``mode`` is -1). A taken name (``EEXIST``) is never opened:
+    ## ``O_CREAT|O_EXCL|O_NOFOLLOW`` and ``0600``: open to the writer alone
+    ## until its bytes are written (``replaceAtomically`` gives the group
+    ## and, last, the mode). A taken name (``EEXIST``) is never opened:
     ## another random name is tried, up to ``tempNames``, and then the
     ## write is refused.
     for _ in 0 ..< tempNames:
       let name = tempName(h, suffix())
       let fd = c_openat(dirfd, name.cstring,
-        O_WRONLY or O_CREAT or O_EXCL or oNoFollow or oCloExec,
-        Mode(if mode >= 0: mode else: 0o666))
+        O_WRONLY or O_CREAT or O_EXCL or oNoFollow or oCloExec, Mode(0o600))
       if fd >= 0:
         return (fd, name)
       if osLastError() != OSErrorCode(EEXIST):
@@ -1102,6 +1541,15 @@ when not defined(windows):
     raise newException(CliRegisterError, h.asked & ": " & $tempNames &
       " temporary names beside " & h.path & " were all taken; nothing " &
       "written")
+
+  proc newFileMode(): int =
+    ## The mode of a new file nobody named one for: ``0644`` without the bits
+    ## the process's umask takes away. umask(2) can only be read by setting
+    ## it, so for a moment it is 077, which can only close another thread's
+    ## new file, never open it.
+    let old = umask(Mode(0o077))
+    discard umask(old)
+    0o644 and not int(old)
 
   proc permBits(mode: set[FilePermission]): int =
     const bits = [(fpUserRead, 0o400), (fpUserWrite, 0o200),
@@ -1127,7 +1575,7 @@ else:
       return HeldState()
     let info = getFileInfo(path, followSymlink = false)
     HeldState(exists: true, dev: cast[uint64](int64(info.id.device)),
-      ino: cast[uint64](int64(info.id.file)), uid: -1)
+      ino: cast[uint64](int64(info.id.file)), uid: -1, gid: -1, mode: -1)
 
   proc writeNew(path, content: string): bool =
     ## Creates ``path`` exclusively (``CREATE_NEW``, a link at the name not
@@ -1223,7 +1671,8 @@ proc removeHeld(h: HeldFile; prior: string; expected: HeldState) =
 proc replaceAtomically(h: HeldFile; content, prior: string;
                        expected: HeldState;
                        recompute: proc (current: string): string = nil;
-                       mode: set[FilePermission] = {}) =
+                       mode: set[FilePermission] = {};
+                       afterWrite: proc () {.gcsafe.} = nil) =
   ## Replaces (or creates) the held file with ``content`` through a
   ## temporary file in its directory and a rename. ``prior`` is what it held
   ## (or "") when ``content`` was computed, and ``expected`` the file those
@@ -1232,10 +1681,19 @@ proc replaceAtomically(h: HeldFile; content, prior: string;
   ## file, or nothing when nothing was read. If it changed and ``recompute``
   ## is given, the content is computed again from what it holds now, and
   ## that file becomes the expected one (a few times); without ``recompute``
-  ## the write is refused. An existing file's permission bits are kept; a
-  ## new one gets ``mode`` (when not empty). On POSIX the owner rule
-  ## (``requireOwner``) is checked before anything is created, and again
-  ## just before the rename.
+  ## the write is refused. An existing file's permission bits and group
+  ## are kept; a new one gets ``mode`` as it is (a completion script, for
+  ## everyone to read) or, when that is empty, ``0644`` less the umask's
+  ## bits (an rc or profile file). On
+  ## POSIX the owner rule (``requireOwner``) is checked before anything is
+  ## created, and again just before the rename; a file made read-only since
+  ## it was judged is refused; and the temporary file is ``0600`` until its
+  ## bytes are written and synced, then gets the file's group (only where
+  ## it differs) and, last, its mode, and is synced again (root keeps a
+  ## set-id bit across its own ``write(2)``, so a mode given first would
+  ## leave a half-written file with that mode under the temporary name).
+  ## ``afterWrite``, when given, runs once the bytes are synced, before the
+  ## group and the mode (a test looks at the file then, or fails it there).
   when defined(windows):
     createDir(parentDir(h.path))
     var content = content
@@ -1295,18 +1753,14 @@ proc replaceAtomically(h: HeldFile; content, prior: string;
       requireOwner(h, here, dirfd)
       if recompute == nil and not sameFile(here, expected):
         h.moved(h.path)
-      # The mode first, while the file is still empty: a private rc file's
-      # text must not be readable by others, not even until the rename.
       let final =
         if existing >= 0: existing
         elif mode != {}: permBits(mode)
-        else: -1
-      let (fd, tmp) = createTemp(h, dirfd, final)
+        else: newFileMode()
+      let (fd, tmp) = createTemp(h, dirfd)
       var done = false
       var isOpen = true
       try:
-        if final >= 0 and fchmod(fd, Mode(final)) != 0:
-          raiseOSError(osLastError(), parentDir(h.path) / tmp)
         var off = 0
         while off < content.len:
           let n = posix.write(fd, unsafeAddr content[off], content.len - off)
@@ -1314,6 +1768,17 @@ proc replaceAtomically(h: HeldFile; content, prior: string;
             if osLastError() == OSErrorCode(EINTR): continue
             raiseOSError(osLastError(), parentDir(h.path) / tmp)
           off += n
+        if fsync(fd) != 0:
+          raiseOSError(osLastError(), parentDir(h.path) / tmp)
+        if afterWrite != nil:
+          afterWrite()
+        # A replacement keeps the file's group, before the mode.
+        if here.exists:
+          keepGroup(h, fd, tmp, here.gid)
+        # The mode last of all, then synced: the first sync did not cover
+        # the group or the mode.
+        if fchmod(fd, Mode(final)) != 0:
+          raiseOSError(osLastError(), parentDir(h.path) / tmp)
         if fsync(fd) != 0:
           raiseOSError(osLastError(), parentDir(h.path) / tmp)
         isOpen = false
@@ -1333,6 +1798,7 @@ proc replaceAtomically(h: HeldFile; content, prior: string;
             return
           continue
         requireOwner(h, state, dirfd)
+        requireWritable(h, state)
         renameIntoPlace(h, dirfd, tmp, expected)
         done = true
         syncDir(h, dirfd)
@@ -1389,7 +1855,8 @@ proc resolvedThroughLinks(path: string): string =
   for part in tail:
     result = result / part
 
-proc rcWritePath(path: string; root = ""): string =
+proc rcWritePathLinks(path: string; root = ""):
+    tuple[path: string; links: int] =
   ## The file to edit for a block in ``path``: ``path``, or the file at the
   ## end of the chain of symlinks starting at ``path``. Every link of the
   ## chain is followed, because the rename that replaces the file would
@@ -1456,7 +1923,7 @@ proc rcWritePath(path: string; root = ""): string =
       raise newException(CliRegisterError, path &
         " is a symlink to a read-only file (" & target & "); add the " &
         "block to the file it is generated from instead")
-    return target
+    return (target, links)
   if storeOwned(path):
     raise newException(CliRegisterError, path &
       " is in the Nix store, " & managedElsewhere & "; add the block to " &
@@ -1476,7 +1943,11 @@ proc rcWritePath(path: string; root = ""): string =
     raise newException(CliRegisterError, path &
       " is read-only; add the block to the file it is generated from " &
       "instead")
-  path
+  (path, 0)
+
+proc rcWritePath(path: string; root = ""): string =
+  ## ``rcWritePathLinks`` when only the file is needed.
+  rcWritePathLinks(path, root).path
 
 proc requireUnderRoot(root, path: string) =
   ## With a test root, refuse ``path`` unless it resolves inside it (its
@@ -1854,50 +2325,72 @@ proc cliEnsureProfileBlock*(path, tag, body: string; powerShell = false;
       return (crUnchanged, "")
     let next = compute(prior)
     if next != prior or isNew:
-      replaceAtomically(held, next, prior, judged, compute,
-        mode = {fpUserRead, fpUserWrite, fpGroupRead, fpOthersRead})
+      replaceAtomically(held, next, prior, judged, compute)
     (crInstalled, "")
   except CliRegisterError as err:
     (crRefusedForeign, err.msg)
   except CatchableError as err:
     (crFailed, err.msg)
 
+proc removeProfileBlockHeld(held: HeldFile; path, tag: string;
+                            powerShell: bool;
+                            afterWrite: proc () {.gcsafe.} = nil): bool =
+  ## ``cliRemoveProfileBlock`` once its file is held: takes ``tag``'s block
+  ## out of ``held``, keeping every other byte; false when it holds none. A
+  ## file that held only the block is removed, or left empty when a link
+  ## led to it (``held.followedLinks``), and so is one a concurrent edit
+  ## left with nothing else. ``afterWrite`` reaches ``replaceAtomically``
+  ## (a test edits the file there).
+  let (prior, judged) = readHeldState(held)
+  let (enc, text) =
+    if powerShell: decodeProfile(prior) else: (teAscii, prior)
+  if not blockBody(text, tag, path).found:
+    return false
+  proc compute(current: string): string =
+    if powerShell:
+      let (e, t) = decodeProfile(current)
+      let rest = withoutBlock(t, tag, path)
+      if rest.len == 0: "" else: encodeProfile(e, rest)
+    else:
+      withoutBlock(current, tag, path)
+  let rest = withoutBlock(text, tag, path)
+  if rest.len == 0 and held.followedLinks > 0:
+    # Reached through a link: emptied, never removed.
+    replaceAtomically(held, "", prior, judged, compute,
+      afterWrite = afterWrite)
+  elif rest.len == 0:
+    removeHeld(held, prior, judged)
+  else:
+    let next = if powerShell: encodeProfile(enc, rest) else: rest
+    replaceAtomically(held, next, prior, judged, compute,
+      afterWrite = afterWrite)
+    # A concurrent edit that left nothing else: the file goes, the one
+    # just read (unless a link led to it).
+    let (after, state) = readHeldState(held)
+    if after.len == 0 and held.followedLinks == 0:
+      removeHeld(held, after, state)
+  true
+
 proc cliRemoveProfileBlock*(path, tag: string; powerShell = false;
                             root = ""): tuple[outcome: CliRegisterOutcome;
                                               detail: string] =
   ## Takes ``tag``'s block (its sentinel lines included) out of ``path``,
   ## keeping every other byte, and deletes the file when nothing else is
-  ## left in it (a byte-order mark alone counts as nothing).
+  ## left in it (a byte-order mark alone counts as nothing), unless the file
+  ## was reached through a link: then it is left empty, since the link and
+  ## its target are the person's and a removal would leave the link
+  ## dangling.
   try:
     if not fileExists(path):
       return (crAbsent, "")
-    let writePath = rcWritePath(path, root)
+    let (writePath, links) = rcWritePathLinks(path, root)
     requireUnderRoot(root, writePath)
-    let held = holdFile(writePath, path)
-    let (prior, judged) = readHeldState(held)
-    let (enc, text) =
-      if powerShell: decodeProfile(prior) else: (teAscii, prior)
-    if not blockBody(text, tag, path).found:
-      return (crAbsent, "")
-    proc compute(current: string): string =
-      if powerShell:
-        let (e, t) = decodeProfile(current)
-        let rest = withoutBlock(t, tag, path)
-        if rest.len == 0: "" else: encodeProfile(e, rest)
-      else:
-        withoutBlock(current, tag, path)
-    let rest = withoutBlock(text, tag, path)
-    if rest.len == 0:
-      removeHeld(held, prior, judged)
+    var held = holdFile(writePath, path)
+    held.followedLinks = links
+    if removeProfileBlockHeld(held, path, tag, powerShell):
+      (crRemoved, "")
     else:
-      let next = if powerShell: encodeProfile(enc, rest) else: rest
-      replaceAtomically(held, next, prior, judged, compute)
-      # A concurrent edit that left nothing else: the file goes, the one
-      # just read.
-      let (after, state) = readHeldState(held)
-      if after.len == 0:
-        removeHeld(held, after, state)
-    (crRemoved, "")
+      (crAbsent, "")
   except CliRegisterError as err:
     (crRefusedForeign, err.msg)
   except CatchableError as err:
