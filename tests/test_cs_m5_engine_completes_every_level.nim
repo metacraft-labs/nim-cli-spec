@@ -391,15 +391,15 @@ suite "test_cs_m5_engine_completes_every_level: completion follows the parser":
     check Cs.completionReply(@["bash", breaks, "cs -O"]) == "-o\n"
     # The other shells replace the whole word.
     check Colon.completionReply(@["zsh", "-o:f"]) ==
-      "-o:file.txt\tWrite here\n-o:fast\tWrite here\n"
+      "-o:file.txt\n-o:fast\n"
     check Colon.completionReply(@["fish", "-vo:f"]) ==
-      "-vo:file.txt\tWrite here\n-vo:fast\tWrite here\n"
+      "-vo:file.txt\n-vo:fast\n"
     check Eq.completionReply(@["zsh", "-o=f"]) ==
-      "-o=file.txt\tWrite here\n-o=fast\tWrite here\n"
+      "-o=file.txt\n-o=fast\n"
     check Cs.completionReply(@["zsh", "--OUT"]) == "--output\tWrite here\n"
     check Colon.completionReply(@["powershell", ":" & encode("-o:f")]) ==
-      "-o:file.txt\t-o:file.txt\tWrite here\n" &
-      "-o:fast\t-o:fast\tWrite here\n"
+      "-o:file.txt\t-o:file.txt\t-o:file.txt\n" &
+      "-o:fast\t-o:fast\t-o:fast\n"
 
 suite "test_cs_m5_engine_completes_every_level: the protocol":
 

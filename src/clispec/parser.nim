@@ -431,6 +431,85 @@ func cliMatchFlagWord*(g: CliGrammar; scope: seq[int];
 func takesNoValue(p: CliGrammarParam): bool =
   p.isSwitch or p.counted
 
+type
+  CliShortClusterItem* = object
+    ## One letter of a short-flag cluster (``cliReadShortCluster``).
+    id*: int
+    spelling*: string
+      ## ``-`` and the letter as typed.
+    attached*: Option[string]
+      ## The value written in the same word, if this letter takes one.
+    attachedSep*: char
+      ## ``=`` or ``:`` when that character attached the value
+      ## (``shortEquals``, ``colonValues``); ``\0`` when the rest of the
+      ## word is the POSIX value, or when no value is attached.
+    takesNext*: bool
+      ## The letter is last and takes the next word as its value.
+    optionalBare*: bool
+      ## An ``optionalValue`` flag written last with no attached value.
+
+  CliShortCluster* = object
+    ## A single-dash word read as a cluster of short flags.
+    ok*: bool
+      ## Every letter names a flag of the scope (or ``help`` ended it).
+    help*: bool
+      ## ``helpInCluster``: ``h`` asked for help; the letters before it
+      ## are in ``items``.
+    items*: seq[CliShortClusterItem]
+
+func cliShortValueSep*(g: CliGrammar; word: string; k: int): char =
+  ## The separator that attaches a value to the cluster letter at ``k``:
+  ## ``=`` under ``shortEquals``, ``:`` under ``colonValues``, else ``\0``.
+  if k + 1 >= word.len:
+    return '\0'
+  if word[k + 1] == '=' and cprShortEquals in g.parseRules:
+    return '='
+  if word[k + 1] == ':' and cprColonValues in g.parseRules:
+    return ':'
+  '\0'
+
+func cliReadShortCluster*(g: CliGrammar; scope: seq[int]; word: string;
+                          helpInCluster = false): CliShortCluster =
+  ## Splits ``word`` (a single-dash word) into the short flags of
+  ## ``scope`` and the value one of them takes, as the parser does:
+  ## switches and counted flags continue the cluster; ``-o=value`` /
+  ## ``-o:value`` under those rules, or the rest of the word, is the
+  ## value. The parser and completion both read clusters through this.
+  result.ok = true
+  var k = 1
+  while k < word.len:
+    let letter = word[k]
+    let id = cliFindShort(g, scope, letter)
+    if id < 0:
+      if helpInCluster and letter == 'h':
+        result.help = true
+        return
+      result.ok = false
+      return
+    let p = g.params[id]
+    let spelling = "-" & letter
+    let sep = cliShortValueSep(g, word, k)
+    if sep != '\0':
+      result.items.add(CliShortClusterItem(id: id, spelling: spelling,
+        attached: some(word[k + 2 .. ^1]), attachedSep: sep))
+      return
+    if takesNoValue(p):
+      result.items.add(CliShortClusterItem(id: id, spelling: spelling))
+      inc k
+      continue
+    let rest = if k + 1 < word.len: word[k + 1 .. ^1] else: ""
+    if rest.len > 0:
+      result.items.add(CliShortClusterItem(id: id, spelling: spelling,
+        attached: some(rest)))
+    elif p.hasOptionalValue:
+      result.items.add(CliShortClusterItem(id: id, spelling: spelling,
+        optionalBare: true, takesNext: p.acceptsNextWord))
+    else:
+      result.items.add(CliShortClusterItem(id: id, spelling: spelling,
+        takesNext: true))
+    return
+
+
 func cliIsHelpWord*(g: CliGrammar; word: string; options: CliOptions): bool =
   ## Whether ``word``, where a subcommand word is expected, asks for help
   ## under ``parsing helpWord`` (compared under ``commandMatching``; never
@@ -1059,73 +1138,58 @@ proc cliTokenize*(g: CliGrammar; argv: openArray[string];
         scopes.add(g.commands[callNode].params)
       var placed = false
       for attempt, clusterScope in scopes:
-        var k = 1
-        var ok = true
+        let allowHelp = attempt == 0 and
+          cprHelpInCluster in g.parseRules and
+          cprLongHelpOnly notin g.parseRules and
+          not options.disableHelpFlag and
+          (callNode < 0 or cliFindShort(g, scopes[^1], 'h') < 0)
+        let cluster = cliReadShortCluster(g, clusterScope, word, allowHelp)
+        if not cluster.ok:
+          continue
         var pending: seq[tuple[id: int, c: CliCandidate]] = @[]
         var consumedNext = false
-        while k < word.len:
-          let letter = word[k]
-          let id = cliFindShort(g, clusterScope, letter)
-          if id < 0:
-            if letter == 'h' and attempt == 0 and
-                cprHelpInCluster in g.parseRules and
-                cprLongHelpOnly notin g.parseRules and
-                not options.disableHelpFlag and
-                (callNode < 0 or cliFindShort(g, scopes[^1], 'h') < 0):
-              # ``-help``, ``-vh``: the letters before it count, the rest
-              # of the word is not read.
-              for item in pending:
-                addCandidate(item.id, item.c)
-              requestHelp(false, long = false)
-            ok = false
-            break
-          let p = g.params[id]
-          let spelling = "-" & letter
-          let equalsValue = k + 1 < word.len and
-            ((word[k + 1] == '=' and cprShortEquals in g.parseRules) or
-             (word[k + 1] == ':' and cprColonValues in g.parseRules))
-          if equalsValue:
-            # ``-o=value`` (``-o:value``): the value follows the ``=``.
-            let text = word[k + 2 .. ^1]
+        for item in cluster.items:
+          let p = g.params[item.id]
+          if item.attached.isSome:
+            let text = item.attached.get
             if p.counted:
-              fail(cekInvalidValue, i, spelling, text, "no value")
+              fail(cekInvalidValue, i, item.spelling, text, "no value")
             if p.isSwitch:
-              pending.add((id, switchCandidate(id, i, spelling, text)))
+              pending.add((item.id, switchCandidate(item.id, i, item.spelling,
+                text)))
             else:
-              pending.add((id, CliCandidate(source: csCli, form: ccfValue,
+              pending.add((item.id, CliCandidate(source: csCli, form: ccfValue,
                 text: text, argvIndex: i, valueArgvIndex: -1,
-                spelling: spelling)))
-            break
-          if takesNoValue(p):
-            pending.add((id, CliCandidate(source: csCli,
+                spelling: item.spelling)))
+          elif takesNoValue(p):
+            pending.add((item.id, CliCandidate(source: csCli,
               form: (if p.counted: ccfCount else: ccfBare), argvIndex: i,
-              valueArgvIndex: -1, spelling: spelling)))
-            inc k
-            continue
-          let rest = word[k + 1 .. ^1]
-          if rest.len > 0:
-            pending.add((id, CliCandidate(source: csCli, form: ccfValue,
-              text: rest, argvIndex: i, valueArgvIndex: -1,
-              spelling: spelling)))
-          elif p.hasOptionalValue:
-            if p.acceptsNextWord and i + 1 < argv.len and
-                cliAcceptsWord(g, id, argv[i + 1], options):
-              pending.add((id, CliCandidate(source: csCli, form: ccfValue,
+              valueArgvIndex: -1, spelling: item.spelling)))
+          elif item.optionalBare:
+            if item.takesNext and i + 1 < argv.len and
+                cliAcceptsWord(g, item.id, argv[i + 1], options):
+              pending.add((item.id, CliCandidate(source: csCli, form: ccfValue,
                 text: argv[i + 1], argvIndex: i, valueArgvIndex: i + 1,
-                spelling: spelling)))
+                spelling: item.spelling)))
               consumedNext = true
             else:
-              pending.add((id, CliCandidate(source: csCli, form: ccfBare,
-                argvIndex: i, valueArgvIndex: -1, spelling: spelling)))
-          elif i + 1 < argv.len:
-            pending.add((id, CliCandidate(source: csCli, form: ccfValue,
-              text: argv[i + 1], argvIndex: i, valueArgvIndex: i + 1,
-              spelling: spelling)))
-            consumedNext = true
-          else:
-            fail(cekMissingValue, i, spelling, expected = p.placeholder)
-          break
-        if ok and pending.len > 0:
+              pending.add((item.id, CliCandidate(source: csCli, form: ccfBare,
+                argvIndex: i, valueArgvIndex: -1, spelling: item.spelling)))
+          elif item.takesNext:
+            if i + 1 < argv.len:
+              pending.add((item.id, CliCandidate(source: csCli, form: ccfValue,
+                text: argv[i + 1], argvIndex: i, valueArgvIndex: i + 1,
+                spelling: item.spelling)))
+              consumedNext = true
+            else:
+              fail(cekMissingValue, i, item.spelling, expected = p.placeholder)
+        if cluster.help:
+          # ``-help``, ``-vh``: the letters before it count, the rest
+          # of the word is not read.
+          for item in pending:
+            addCandidate(item.id, item.c)
+          requestHelp(false, long = false)
+        if pending.len > 0:
           if attempt == 1:
             enter(callNode)
           for item in pending:

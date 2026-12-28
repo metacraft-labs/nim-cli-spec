@@ -2036,17 +2036,21 @@ assert main(@["__complete", "fish", "build", "--mode", "r"]) == 0
 What is offered where:
 
 - A word starting with `-` gets every spelling of the command's flags that
-  starts with it (`--name`, `--no-name` for a negatable flag, the `alias`,
-  `-x`), then `--help` and `-h` (`--help` alone under `longHelpOnly`;
-  `--version` is not offered), then `--help-all` in a program that
-  declares a `secondary` subcommand. A flag that only takes `--flag=value`
-  (`format = equals`) is offered as `--flag=`.
+  starts with it under `flagMatching` (`--name`, `--no-name` for a
+  negatable flag, the `alias`, `-x`; `--OUT` offers `--output` under
+  `ignoreCase`), then `--help` (compared the same way) and `-h`
+  (`--help` alone under `longHelpOnly`; `--version` is not offered), then
+  `--help-all` in a program that declares a `secondary` subcommand. A flag
+  that only takes `--flag=value` (`format = equals`) is offered as
+  `--flag=`.
 - After a flag that takes the next word as its value, and in
   `--flag=<partial>`, the flag's values: its closed set (`values`, or an
   enum's values), else its completer's, else `true`/`false` for a switch
   written `--flag=`. In a list with a `separator`, the element after the last
-  separator. Under `colonValues`, `--flag:<partial>` too; under
-  `equalsTakesNext`, a word after `--flag=` that does not start with `-`.
+  separator. Under `colonValues`, `--flag:<partial>` and `-o:<partial>`
+  (and a cluster such as `-vo:<partial>`) too; under `shortEquals`,
+  `-o=<partial>` the same way. Under `equalsTakesNext`, a word after
+  `--flag=` that does not start with `-`.
 - Any other word: the subcommands of both tiers (a name, or an alias when
   the name does not match what was typed), then the values of the
   positional the word fills.

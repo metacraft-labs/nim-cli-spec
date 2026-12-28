@@ -13,17 +13,24 @@
 ##   and a lone ``-`` there fills no positional, as in the parser) is
 ##   completed as a flag: every spelling of every flag the command accepts
 ##   (``--<long name>``, ``--no-<long name>`` for a ``negatable`` flag, the
-##   ``alias`` and ``-<short>``) that starts with the word, then ``--help``
-##   and ``-h`` when they request help (``--help`` alone under ``parsing
-##   longHelpOnly``), and ``--help-all`` in a program that declares a ``tier
-##   = secondary`` subcommand. ``--version`` is not offered. A flag that
-##   takes its value only as
-##   ``--flag=value`` (``format = equals``) is offered as ``--flag=``, so
-##   the user types the value straight after it. A ``concat`` alias, whose
-##   value is written straight after it, is not offered on its own.
+##   ``alias`` and ``-<short>``) that starts with the word under
+##   ``flagMatching`` (``--OUT`` offers ``--output`` under ``ignoreCase``),
+##   then ``--help`` (compared the same way) and ``-h`` when they request
+##   help (``--help`` alone under ``parsing longHelpOnly``), and
+##   ``--help-all`` in a program that declares a ``tier = secondary``
+##   subcommand. ``--version`` is not offered. A flag that takes its value
+##   only as ``--flag=value`` (``format = equals``) is offered as
+##   ``--flag=``, so the user types the value straight after it. A
+##   ``concat`` alias, whose value is written straight after it, is not
+##   offered on its own.
 ## * ``--flag=<partial>`` and a ``concat`` alias followed by a partial value
 ##   complete that flag's value, each candidate written with the flag in
-##   front, as the word must be.
+##   front, as the word must be. Under ``colonValues`` or ``shortEquals``,
+##   ``-o:<partial>``, ``-o=<partial>`` and a cluster whose last letter
+##   attaches a value that way (``-vo:f``) complete that value the same
+##   way; the candidate keeps what was typed in front of the value, so
+##   bash, which splits at ``:`` and ``=``, replaces only the part after
+##   the break.
 ## * the word after a flag that takes the next word as its value
 ##   (``format = separate``, no ``optionalValue``), or after a cluster of
 ##   short flags whose last letter takes a value, is that flag's value.
@@ -31,7 +38,9 @@
 ##   ``--flag=<partial>``; under ``equalsTakesNext``, a word that does not
 ##   start with ``-`` after ``--flag=`` (or ``--flag:``) is that flag's
 ##   value, a switch's included (``true`` and ``false``), and a word that
-##   starts with ``-`` there is completed as a flag.
+##   starts with ``-`` there is completed as a flag. Without those rules,
+##   ``-o:f`` and ``-o=f`` stay a cluster whose value is the rest of the
+##   word, as the parser reads them.
 ## * any other word is a subcommand word or a positional: the subcommands
 ##   of the command reached so far (their names, or an alias when the name
 ##   does not match what was typed), followed by the values of the
@@ -415,34 +424,31 @@ proc walkFlag(g: CliGrammar; w: var Walk; word: string) =
     return
   if word.startsWith("--"):
     return
-  # A cluster of short flags: the letter that takes a value takes the rest
-  # of the word, or the next word when it is last.
+  # A cluster of short flags, split as the parser splits it: the letter
+  # that takes a value takes the rest of the word (or ``=`` / ``:`` under
+  # those rules), or the next word when it is last.
   var scopes = @[w.node]
   let call = callScope(g, w.node)
   if call >= 0:
     scopes.add(call)
+  let helpInCluster = cprHelpInCluster in g.parseRules and
+    cprLongHelpOnly notin g.parseRules
   for scope in scopes:
-    var ok = true
-    var pending = -1
-    var optional = -1
-    for k in 1 ..< word.len:
-      let id = cliFindShort(g, g.commands[scope].params, word[k])
-      if id < 0:
-        ok = false
-        break
-      let p = g.params[id]
-      if takesValue(p):
-        if k == word.high and not p.hasOptionalValue:
-          pending = id
-        elif k == word.high and p.acceptsNextWord:
-          optional = id
-        break
-    if ok:
-      if scope != w.node:
-        enter(g, w, scope)
-      w.pendingValue = pending
-      w.optionalNext = optional
-      return
+    let cluster = cliReadShortCluster(g, g.commands[scope].params, word,
+      helpInCluster)
+    if not cluster.ok:
+      continue
+    if cluster.items.len == 0 and not cluster.help:
+      continue
+    if scope != w.node:
+      enter(g, w, scope)
+    if cluster.items.len > 0:
+      let last = cluster.items[^1]
+      if last.takesNext and not last.optionalBare:
+        w.pendingValue = last.id
+      elif last.optionalBare and last.takesNext:
+        w.optionalNext = last.id
+    return
 
 func positionalSlot(g: CliGrammar; w: Walk): int =
   ## The positional the next bare word fills, or -1.
@@ -627,16 +633,18 @@ proc flagCandidates(g: CliGrammar; w: Walk; typed: string;
       spellings.add("-" & p.short)
     for s in spellings:
       spelled.add(s)
-      if s.startsWith(typed):
+      if cliFlagStartsWithSpelling(g, s, typed):
         result.addCandidate(s, p.help)
   if not options.disableHelpFlag:
     let spellings = if cprLongHelpOnly in g.parseRules: @["--help"]
                     else: @["--help", "-h"]
     for s in spellings:
-      if s notin spelled and s.startsWith(typed):
+      let matched = if s == "-h": s.startsWith(typed)
+                    else: cliFlagStartsWithSpelling(g, s, typed)
+      if s notin spelled and matched:
         result.addCandidate(s, "Show help")
     if cliHasSecondaryCommands(g) and "--help-all" notin spelled and
-        "--help-all".startsWith(typed):
+        cliFlagStartsWithSpelling(g, "--help-all", typed):
       result.addCandidate("--help-all", "Show help with every command")
 
 proc attachedValueCandidates(g: CliGrammar;
@@ -644,7 +652,11 @@ proc attachedValueCandidates(g: CliGrammar;
                              typed: string; words: openArray[string];
                              found: var bool): seq[CliCompletion] =
   ## ``--flag=<partial>``, ``-o=<partial>`` (an ``equals`` alias) or a
-  ## ``concat`` alias followed by a partial value.
+  ## ``concat`` alias followed by a partial value. Under ``colonValues``
+  ## or ``shortEquals``, a short flag or cluster that attaches its value
+  ## with ``:`` or ``=`` is read as the parser reads it
+  ## (``cliReadShortCluster``). The glue is what was typed in front of
+  ## the partial value, so every shell replaces the word the user typed.
   var scopes = @[g.commands[w.node].params]
   let call = callScope(g, w.node)
   if call >= 0:
@@ -661,6 +673,24 @@ proc attachedValueCandidates(g: CliGrammar;
           switchValues = true):
         result.addCandidate(glue & c.value, c.description)
       return
+  if typed.startsWith("--"):
+    return
+  for scope in scopes:
+    let cluster = cliReadShortCluster(g, scope, typed)
+    if not cluster.ok or cluster.items.len == 0:
+      continue
+    let last = cluster.items[^1]
+    if last.attachedSep notin {':', '='} or last.attached.isNone:
+      return
+    found = true
+    let p = g.params[last.id]
+    if p.counted:
+      return
+    let glue = typed[0 ..< typed.len - last.attached.get.len]
+    for c in valueCandidates(g, completers, last.id, last.attached.get, w,
+        words, switchValues = true):
+      result.addCandidate(glue & c.value, c.description)
+    return
 
 proc completeCandidates(g: CliGrammar; completers: openArray[CliCompleter];
                         words: openArray[string]; at: int;
