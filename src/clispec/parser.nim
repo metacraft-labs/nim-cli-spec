@@ -52,7 +52,10 @@
 ##   lone ``-``). When the command that runs declares an ``afterSeparator``
 ##   positional, every word after its first ``--`` is that positional's,
 ##   exactly as written, and no word before it is. A ``--`` that is a
-##   flag's value (``--flag --``, ``--flag=--``) ends nothing.
+##   flag's value (``--flag --``, ``--flag=--``) ends nothing. When that
+##   positional declares ``requiredAfterSeparator``, a ``--`` with no word
+##   after it is refused (``cekMissingRequired``, at the ``--``'s index); a
+##   value a flag's ``alsoSets`` gives the positional is no such word.
 ## * The first bare word after a command that has subcommands names one (or
 ##   one of its ``aliases``). When the command also has a ``call:``, a word
 ##   that names no subcommand, or a flag (or a cluster of short flags) only
@@ -1225,12 +1228,19 @@ proc cliTokenize*(g: CliGrammar; argv: openArray[string];
       positionals[next].word)
   # ``requiredAfterSeparator``: the command line has the ``--`` that starts
   # the positional (the command that runs read it, or its parent passed the
-  # words after its own ``--`` to this ``call:``) and no word after it.
+  # words after its own ``--`` to this ``call:``) and no word after it. Only
+  # a word of the command line counts: a value that a flag's ``alsoSets``
+  # gave the positional (``setBy``) is no word after the ``--``.
   if terminated:
     let sepId = cliAfterSeparatorParam(g, node)
-    if sepId >= 0 and g.params[sepId].requiredAfterSeparator and
-        candidates[sepId].len == 0:
-      fail(cekMissingRequired, separatorAt, cliDisplayName(g.params[sepId]))
+    if sepId >= 0 and g.params[sepId].requiredAfterSeparator:
+      var worded = false
+      for c in candidates[sepId]:
+        if c.setBy.len == 0:
+          worded = true
+          break
+      if not worded:
+        fail(cekMissingRequired, separatorAt, cliDisplayName(g.params[sepId]))
   result.selected = selected
   result.candidates = candidates
 

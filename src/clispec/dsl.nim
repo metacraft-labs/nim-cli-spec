@@ -1125,9 +1125,14 @@ proc parseCliParam*[P](node: NimNode;
         "afterSeparator positional: it asks for a word after the -- " &
         "that starts it", requiredAfterSeparatorNode)
     if result.required:
+      # ``required`` already asks for a value. From the command line that is a
+      # word after ``--``, but the environment, a file, ``implies`` or
+      # ``alsoSets`` can give it too, so the combination would not mean
+      # "never a bare --" either; it stays refused, and the message says why.
       cliParamError(name, "requiredAfterSeparator applies to an optional " &
-        "positional (required = false or a default): a required one " &
-        "already needs a word after --", requiredAfterSeparatorNode)
+        "positional (required = false or a default): on a required one, " &
+        "required already asks for a value, from the command line or " &
+        "another source", requiredAfterSeparatorNode)
   if result.completeAs != ccaValues and not result.rest and
       not result.afterSeparator and not result.repeated:
     # Only the tail of a command line can be another command's: a word in

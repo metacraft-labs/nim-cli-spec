@@ -145,7 +145,11 @@ type
     cekUnexpectedPositional = "unexpected positional"
       ## A bare word that no positional parameter accepts.
     cekMissingRequired = "missing required parameter"
-      ## A required parameter was supplied by no source.
+      ## A required parameter was supplied by no source; or a ``--`` that
+      ## starts an ``afterSeparator`` positional declaring
+      ## ``requiredAfterSeparator`` has no word after it (that positional is
+      ## optional, and another source may even have given it a value; the
+      ## refusal is of the bare ``--``, and ``argvIndex`` names it).
     cekSwitchFalseValue = "false value for a switch"
       ## A switch that refuses a false value (``refuseFalse``,
       ## ``switchesRefuseFalse``) was given one on the command line
@@ -166,7 +170,12 @@ type
       ## about; empty for the root command.
     argvIndex*: int
       ## The index in argv of the offending word, or -1 when the error is
-      ## about something absent (a missing parameter or subcommand).
+      ## about something absent (a missing parameter or subcommand). One
+      ## exception: a ``--`` with no word after it, refused for an
+      ## ``afterSeparator`` positional that declares
+      ## ``requiredAfterSeparator`` (``cekMissingRequired``), has the index of
+      ## that ``--``. The same line on a ``required`` ``afterSeparator``
+      ## positional is an absent parameter and has -1.
     spelling*: string
       ## The flag spelling or word the error is about (``--jobs``, ``-j``,
       ## ``frobnicate``), or the parameter's display name (``--output``,

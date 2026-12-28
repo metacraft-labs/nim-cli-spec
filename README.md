@@ -209,11 +209,19 @@ as well: the positional stays optional, so `exec` leaves it empty, but
 `exec --` with nothing after the `--` is `cekMissingRequired` (exit `2`),
 naming the positional, with the argv index of that `--`. The empty word
 counts as a word (`exec -- ""`), and a `--` that is a flag's value is never
-refused. The check reads the command line alone. The JSON marks it
+refused. The check reads the command line alone: a value that a flag's
+`alsoSets` gives the positional is no word after the `--`, so `--sh --` is
+refused even when `--sh` sets it. The JSON marks it
 `"requiredAfterSeparator": true`, and the canonical command line never
-writes a lone `--` for it. Declaring it on a parameter that is not an
-`afterSeparator` positional, on a required one (which already needs a word
-after `--`), or set to anything but `true` or `false` is a compile error.
+writes a lone `--` for it. Declaring it `true` on a parameter that is not
+an `afterSeparator` positional, or on a required one, or setting it to
+anything but `true` or `false`, is a compile error (`false` is accepted
+on any positional, as `afterSeparator = false` is; on a flag the argument
+is refused whatever its value). On a required positional
+`required` already asks for a value. From the command line that value is
+a word after `--`, but a value from the environment, a file, `implies` or
+`alsoSets` satisfies it as well, so "required, and never a bare `--`"
+is not a declaration a positional can make.
 
 A command takes `help`, `longHelp`, `aliases` and `visibility` in its head
 (`subcmd "build", help = "...", aliases = ["b"]:`, `call(help = "..."):`),
@@ -724,7 +732,9 @@ included, into `CliProgramArgs`).
 - `--` ends the flags (unless `parsing loneDashesAreFlags`, below, makes
   it an unknown flag). In a command that declares an `afterSeparator`
   positional, every word after it is that positional's, exactly as
-  written. The first bare word after a command with subcommands names one
+  written; when that positional declares `requiredAfterSeparator`, a `--`
+  with no word after it is refused (`cekMissingRequired`, at the index of
+  the `--`). The first bare word after a command with subcommands names one
   (or one of its `aliases`); when the command also has a `call:`, any
   other word, or a flag (or a cluster of short flags) that only the
   `call:` declares, runs the `call:`. A word runs the `call:` only when the
@@ -1933,6 +1943,10 @@ PARAMETER = {"name", "kind": "flag" | "positional", "spellings",
              "group": string | null, "visibility", "position" (positionals),
              "rest": true (a rest positional only),
              "afterSeparator": true (an afterSeparator positional only),
+             "requiredAfterSeparator": true (an afterSeparator positional
+               that declares it only),
+             "completeAs": "command" | "argumentsOf" (only where declared),
+             "completeAsOf": string | null (only with "argumentsOf"),
              "declaredIn", "dynamicCompletion", "completer": string | null,
              "configKeys": {"file": KEY, SOURCE: KEY, ...}, "longHelp",
              "placeholder", "acceptsNextWord", "refuseFalse",

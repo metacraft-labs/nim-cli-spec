@@ -46,7 +46,14 @@
 ## * The flags come in the order they were given, after the words of the
 ##   subcommands that select the command. The positionals follow, in
 ##   position order, and the words of an ``afterSeparator`` positional
-##   last, after ``--``, exactly as they were.
+##   last, after ``--``, exactly as they were. A value a flag's ``alsoSets``
+##   gave a positional comes back with the occurrence of the flag that gave
+##   it when that occurrence is written (a switch or a counted flag given
+##   more than once is written again for it); when it is not, it is written
+##   as a word, before that positional's own words (the order the parser
+##   reads them in). A value flag given more than once, with another setter
+##   of the same list between its occurrences, can therefore come back in
+##   another order: the earlier occurrence is not written again.
 ## * ``--`` comes before the positionals when one of them would otherwise
 ##   not be read as a positional: a word that starts with ``-``, or, after
 ##   a command whose subcommands and ``call:`` share the word, a word that
@@ -61,7 +68,9 @@
 ##
 ## Order matters only within one parameter (the last occurrence of a scalar
 ## wins, a list keeps its order) and between a flag and the values its
-## ``alsoSets`` gives another parameter; both are kept.
+## ``alsoSets`` gives another parameter; both are kept, except for the
+## value flag given more than once described above, and for a selection
+## that writes some of a list's ``alsoSets`` setters and not others (below).
 ##
 ## What a selection cannot keep
 ## ============================
@@ -70,7 +79,14 @@
 ## earlier one gives its words to the earlier one when the words are read
 ## back. Select a command's positionals together. A flag that
 ## ``alsoSets`` another parameter brings that value with it when the words
-## are read back, whether or not the other parameter is selected.
+## are read back, whether or not the other parameter is selected. A
+## selection that writes some of the flags whose ``alsoSets`` fill one list
+## and leaves out others writes the left-out flags' values as words, before
+## the list's own: read back, they come first, not in the order the flags
+## were given. And an earlier positional that takes a word (a list, or an
+## optional one left empty), before a positional that only a flag's
+## ``alsoSets`` fills, takes that value as its own when the flag is not
+## selected.
 
 import std/strutils
 
@@ -329,21 +345,30 @@ proc cliArgvOf*(g: CliGrammar; selected: openArray[int];
   for id in cliWordPositionals(g, leaf):
     if not render[id]:
       continue
+    # The values a flag's ``alsoSets`` gave come first: the parser adds them
+    # while it reads the flags, and the positional words only after that,
+    # so this is the order they are read back in.
     var texts: seq[string] = @[]
-    for c in cliOnly(id):
-      if c.setBy.len == 0 and c.form == ccfValue:
-        texts.add(c.text)
     for item in setByWords:
       if item.id == id:
         texts.add(item.c.text)
+    for c in cliOnly(id):
+      if c.setBy.len == 0 and c.form == ccfValue:
+        texts.add(c.text)
     if g.params[id].rest:
       rest.add(texts)
     else:
       words.add(texts)
   let sepId = cliAfterSeparatorParam(g, leaf)
   if sepId >= 0 and render[sepId]:
+    # As for the word positionals above: a value its flag's ``alsoSets`` gave
+    # comes back with that flag, or, when the flag is not written, as a word
+    # before the real words (every flag comes before the ``--``).
+    for item in setByWords:
+      if item.id == sepId:
+        tail.add(item.c.text)
     for c in cliOnly(sepId):
-      if c.form == ccfValue:
+      if c.setBy.len == 0 and c.form == ccfValue:
         tail.add(c.text)
 
   # Where the words are read. A ``call:`` beside subcommands is entered by

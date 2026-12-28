@@ -24,8 +24,14 @@
 ##   the canonical command line never writes a bare ``--``. A command line
 ##   that cannot tell a bare ``--`` from no ``--`` is the case this covers.
 ##
+## * a value that a flag's ``alsoSets`` gives the positional is no word
+##   after ``--``: ``--sh --`` is still refused, and the canonical command
+##   line writes ``--sh`` alone, not ``--sh -- sh``;
+## * a named subcommand's bare ``--`` names that subcommand.
+##
 ## The declaration errors are compile-time fixtures in
-## ``tests/fixtures/cs_m2_invalid/after_separator_*.nim``, run by
+## ``tests/fixtures/cs_m2_invalid/after_separator_*.nim`` and
+## ``required_after_separator_*.nim``, run by
 ## ``test_cs_m2_invalid_declarations_fail_to_compile``.
 ##
 ## Every fixture is a real ``cliProgram`` driven through the generated
@@ -89,6 +95,22 @@ cliProgram(Spawn, "spawn"):
   call:
     pos args is seq[string], required = false, afterSeparator = true,
       requiredAfterSeparator = true
+
+cliProgram(Sh, "shx"):
+  boolFlag sh is bool, alsoSets = [command = "sh"]
+  pos command is seq[string], required = false, afterSeparator = true,
+    requiredAfterSeparator = true
+
+cliProgram(Pick, "pick"):
+  boolFlag all is bool, alsoSets = [targets = "all"]
+  pos targets is seq[string], required = false
+
+cliProgram(Box, "box"):
+  subcmd "exec":
+    pos command is seq[string], required = false, afterSeparator = true,
+      requiredAfterSeparator = true
+  subcmd "list":
+    discard
 
 proc usageErrorOf(body: proc ()): ref CliUsageError =
   try:
@@ -346,11 +368,55 @@ suite "test_cs_m6_after_separator":
     check Spawn.load(@["--", "x"]).call.args == @["x"]
     check Spawn.load(@["list"]).command == SpawnCommand.list
     check Spawn.load(@[]).command == SpawnCommand.call
-    check usageError(proc () = discard Spawn.load(@["--"])).kind ==
-      cekMissingRequired
+    let spawned = usageError(proc () = discard Spawn.load(@["--"]))
+    check spawned.kind == cekMissingRequired
+    check spawned.argvIndex == 0
     # Without the attribute a bare ``--`` is still unobservable.
     check Exec.load(@["proj", "--"]).command.len == 0
     check Launch.load(@["--"]).call.args.len == 0
+
+  test "requiredAfterSeparator: a value from alsoSets is no word after --":
+    # ``--sh`` gives the positional "sh", but the ``--`` after it is bare.
+    let e = usageError(proc () = discard Sh.load(@["--sh", "--"]))
+    check e.kind == cekMissingRequired
+    check e.argvIndex == 1
+    check e.spelling == "<command>"
+    check Sh.load(@["--sh"]).command == @["sh"]
+    # The flag's value first, then the words after ``--``: the parser adds
+    # the value while it reads the flag.
+    check Sh.load(@["--sh", "--", "x"]).command == @["sh", "x"]
+    # The canonical line writes the flag alone; the value comes back with it,
+    # not a second time after a ``--``.
+    let canon = Sh.canonicalArgv(@["--sh"])
+    checkpoint("canonical: " & canon.join(" "))
+    check "--" notin canon
+    check Sh.load(canon).command == @["sh"]
+    # Round trips, whole and with only the positional selected (its flag not
+    # written, so its value comes back as the first word after ``--``).
+    for argv in [@["--sh"], @["--sh", "--", "x"], @["--sh", "--sh", "--", "x"],
+                 @["--", "x", "y"]]:
+      checkpoint(argv.join(" "))
+      let want = Sh.load(argv).command
+      check Sh.load(Sh.canonicalArgv(argv)).command == want
+      check Sh.load(Sh.canonicalArgv(argv)).sh == Sh.load(argv).sh
+      let onlyCmd = Sh.canonicalArgv(argv, only = ["command"])
+      checkpoint("only command: " & onlyCmd.join(" "))
+      check Sh.load(onlyCmd).command == want
+    # A word positional, its flag after the words: the flag's value is read
+    # first, and comes back first when only the positional is written.
+    check Pick.load(@["x", "--all"]).targets == @["all", "x"]
+    let picked = Pick.canonicalArgv(@["x", "--all"], only = ["targets"])
+    checkpoint("only targets: " & picked.join(" "))
+    check Pick.load(picked).targets == @["all", "x"]
+
+  test "requiredAfterSeparator: a named subcommand's bare --":
+    let e = usageError(proc () = discard Box.load(@["exec", "--"]))
+    check e.kind == cekMissingRequired
+    check e.argvIndex == 1
+    check e.commandPath == @["exec"]
+    check Box.load(@["exec", "--", "ls"]).exec.command == @["ls"]
+    check Box.load(@["exec"]).exec.command.len == 0
+    check Box.load(@["list", "--"]).command == BoxCommand.list
 
   test "requiredAfterSeparator: the model, the JSON and the canonical line":
     let gr = Shell.cliGrammar
